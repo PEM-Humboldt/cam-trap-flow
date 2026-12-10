@@ -1,257 +1,52 @@
-# Img2WI — Module 1 of CamTrapFlow
+# Img2WI
 
-**Convert camera-trap videos into standardized image sequences for Wildlife Insights**
+Img2WI es el primer módulo de CamTrapFlow. Extrae imágenes JPEG de videos de cámaras trampa y registra su fecha de captura para preparar proyectos de Wildlife Insights.
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
-![Part of](https://img.shields.io/badge/part%20of-CamTrapFlow%20v1.0-success.svg)
+## Uso en Windows
 
-**English** | [Español](#img2wi--módulo-1-de-camtrapflow)
+1. Abra CamTrapFlow y seleccione **Abrir Img2WI**.
+2. Pulse **Seleccionar carpeta del proyecto…**. El selector empieza en Documentos y recuerda la última carpeta elegida mientras el módulo esté abierto. El módulo busca videos en la carpeta y sus subcarpetas.
+3. Elija el **Intervalo entre imágenes**. Puede extraer una imagen cada 0,5; 1; 2; 3; 4 o 5 segundos. El valor recomendado es 1 segundo.
+4. Pulse **Iniciar extracción** y revise el registro del proceso. Al finalizar, seleccione **Abrir carpeta de resultados**.
 
-*Part of the [CamTrapFlow (CTF)](../README.md) suite · Last updated: 24 June 2026*
+La salida se guarda junto a la carpeta de origen con el nombre `Img2WI_<proyecto>_<hora>_<fecha>`. Cada imagen incluye el nombre base del video, un consecutivo y la extensión de origen, por ejemplo, `cam01_000001_MP4.jpg`. Al cancelar, Img2WI intenta retirar la salida parcial y avisa si quedaron archivos. Revise el registro y las imágenes antes de cargarlas en Wildlife Insights.
 
----
+### Formatos y fechas
 
-## Overview
+- Se validaron MP4, MOV y AVI con videos de cámaras trampa. También se reconocen MKV, WMV, ASF, M4V y 3GP. Para estos formatos, la extracción depende de los códecs disponibles en FFmpeg y conviene comprobar las fechas con una muestra antes de procesar un lote.
+- Si el video contiene una fecha de creación, Img2WI conserva la hora indicada en ese campo como hora local de cámara, sin convertirla de zona horaria. Cuando falta, estima el inicio a partir de la fecha de modificación del archivo menos la duración del video en segundos enteros. Si tampoco puede leer la duración, resta 29 segundos y registra una advertencia para revisión manual.
+- La fecha de cada imagen se guarda en EXIF, incluidos los subsegundos. El cálculo usa los tiempos relativos que reporta FFmpeg. Si no se pueden asociar con las imágenes generadas, Img2WI aproxima el tiempo según el intervalo elegido y lo informa en el registro.
 
-Img2WI is a desktop application that automatically converts camera-trap videos (`.MP4`, `.MOV`, `.AVI`) into individual, organized images, ready for analysis or upload to Wildlife Insights. It is the first stage of the CamTrapFlow workflow.
+## Desarrollo, pruebas y compilación
 
-### Features
+Los siguientes comandos se ejecutan desde `Modulo1_Img2WI`. La compilación interna se verificó en Windows con Python 3.13 de 64 bits.
 
-- Intuitive graphical interface (PyQt5); no technical knowledge required.
-- Dual processing engine: `wiutils` (optimized for MP4) and FFmpeg (AVI/MOV).
-- Configurable interval: extract one image every X seconds (0.5, 1, 2, 3, 4, 5).
-- Automatic organization: all images in a single timestamped output folder.
-- Systematic naming: `<video_name>_000001.jpg`, `<video_name>_000002.jpg`, …
-- Real-time monitoring: structured logs, progress bar and timer.
-- Asynchronous processing: the interface stays responsive.
-- Portable executable (.exe), no installation required.
-
----
-
-## Requirements
-
-**End users**
-- Windows 10/11 (64-bit). No additional dependencies.
-
-**Developers**
-- Python 3.10+
-- Python dependencies: see [`requirements.txt`](requirements.txt)
-- FFmpeg (static x64 build) — [download](https://www.gyan.dev/ffmpeg/builds/), placed at `app/bin/ffmpeg.exe` (or available on the system PATH).
-
----
-
-## Getting started
-
-**Run the packaged application (recommended)**
-1. Download the CamTrapFlow release package: see the [main README](../README.md).
-2. Launch `Img2WI.exe` (directly, or through the CamTrapFlow Launcher). No installation required.
-
-**Run from source**
-```bash
-# from the Modulo1_Img2WI/ folder
-python -m venv venv
-venv\Scripts\activate        # Windows
-pip install -r requirements.txt
-# place FFmpeg at app/bin/ffmpeg.exe (see Requirements)
-python app/main.py
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m app.main
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
----
+Para extraer imágenes desde el código, coloque `ffmpeg.exe` en `app/bin/` o use una instalación disponible en `PATH`. PyInstaller incorpora `app/bin/ffmpeg.exe` de forma predeterminada. Use `-FFmpegPath` para indicar el binario validado de distribución. La [guía de distribución](../docs/DISTRIBUCION_WINDOWS.md#ffmpeg-para-la-distribución) describe su compilación y validación.
 
-## Usage
-
-1. Select the folder containing your videos.
-2. Set the extraction interval (seconds between frames; 1 s is a common choice).
-3. Start processing.
-4. Images are written to a timestamped folder: `Img2WI_<folder_name>_HH-MM_DD_MM_YYYY/`.
-
-**Supported formats:** `.MP4` (wiutils, FFmpeg fallback), `.MOV` and `.AVI` (FFmpeg).
-
----
-
-## Project structure
-
-```
-Modulo1_Img2WI/
-├── app/
-│   ├── bin/ffmpeg.exe        # FFmpeg binary (see Requirements / THIRD_PARTY_NOTICES)
-│   ├── main.py               # Entry point
-│   ├── ui_main.py            # Graphical interface
-│   └── processor.py          # Processing logic
-├── resources/icons/          # Application and institutional icons
-├── ExtractorCamtrap.spec     # PyInstaller configuration
-├── requirements.txt
-├── THIRD_PARTY_NOTICES.txt
-└── README.md
+```powershell
+.\build.ps1
 ```
 
-## Build the executable
+Si ya usa el entorno integrado de CamTrapFlow, ejecute `.\build.ps1 -PythonPath '..\.venv\Scripts\python.exe'`. El script actualiza `dist/Img2WI.exe`, su SHA-256 y `BUILD_INFO.txt` con la identificación de FFmpeg. Ese ejecutable se incorpora al launcher.
 
-```bash
-python -m PyInstaller ExtractorCamtrap.spec --clean
-# output: dist/Img2WI.exe (portable; bundles Python, PyQt5 and FFmpeg)
-```
+### Organización y validación
 
-PyInstaller generates temporary `build/` and `dist/` folders (excluded from Git). Antivirus software may flag PyInstaller executables as false positives.
-
----
-
-## Troubleshooting
-
-- **"FFmpeg not found":** ensure `ffmpeg.exe` is at `app/bin/`, or install FFmpeg on the system PATH.
-- **"No videos found":** confirm files are `.MP4/.MOV/.AVI` and not in hidden folders.
-- **The executable does not open:** run as administrator, check that antivirus is not blocking it, or re-download if corrupted.
-- **Disk space / time:** smaller intervals produce more images and take longer; process large batches in groups.
-
----
-
-## Third-party components
-
-This module redistributes the FFmpeg binary under its own license. See
-[`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) and the repository-level
-[`THIRD_PARTY_NOTICES.txt`](../THIRD_PARTY_NOTICES.txt).
-
-## License
-
-MIT — see [`LICENSE`](../LICENSE).
-
-## How to cite
-
-Acevedo, C. C., & Díaz-Pulido, A. (2026). *CamTrapFlow (CTF): an open, reproducible desktop workflow to mobilize camera-trap biodiversity data from Wildlife Insights to GBIF (v1.0)* [Software]. Red OTUS, Alexander von Humboldt Biological Resources Research Institute. https://github.com/PEM-Humboldt/cam-trap-flow
-
-## Authors
-
-**Cristian C. Acevedo** — Lead developer. Bioengineer (Universidad de Antioquia), Data Scientist. ORCID: [0000-0002-7864-0775](https://orcid.org/0000-0002-7864-0775)
-**Angélica Díaz-Pulido** — Co-author and scientific coordinator. Associate Researcher, Center for Socioecological Studies and Global Change, Knowledge Management Directorate, Alexander von Humboldt Biological Resources Research Institute. ORCID: [0000-0003-4166-4084](https://orcid.org/0000-0003-4166-4084)
-
----
-
-<br>
-
-# Img2WI — Módulo 1 de CamTrapFlow
-
-**Convierte videos de cámaras trampa en secuencias de imágenes estandarizadas para Wildlife Insights**
-
-[English](#img2wi--module-1-of-camtrapflow) | **Español**
-
-*Parte de la suite [CamTrapFlow (CTF)](../README.md) · Última actualización: 24 de junio de 2026*
-
----
-
-## Descripción
-
-Img2WI es una aplicación de escritorio que convierte automáticamente videos de cámaras trampa (`.MP4`, `.MOV`, `.AVI`) en imágenes individuales y organizadas, listas para análisis o carga en Wildlife Insights. Es la primera etapa del flujo de CamTrapFlow.
-
-### Características
-
-- Interfaz gráfica intuitiva (PyQt5); no requiere conocimientos técnicos.
-- Motor de procesamiento dual: `wiutils` (optimizado para MP4) y FFmpeg (AVI/MOV).
-- Intervalo configurable: extrae una imagen cada X segundos (0.5, 1, 2, 3, 4, 5).
-- Organización automática: todas las imágenes en una sola carpeta con marca temporal.
-- Nomenclatura sistemática: `<nombre_video>_000001.jpg`, `<nombre_video>_000002.jpg`, …
-- Monitoreo en tiempo real: logs estructurados, barra de progreso y cronómetro.
-- Procesamiento asíncrono: la interfaz no se congela.
-- Ejecutable portable (.exe), sin instalación.
-
----
-
-## Requisitos
-
-**Usuarios finales**
-- Windows 10/11 (64 bits). Sin dependencias adicionales.
-
-**Desarrolladores**
-- Python 3.10+
-- Dependencias Python: ver [`requirements.txt`](requirements.txt)
-- FFmpeg (build static x64) — [descargar](https://www.gyan.dev/ffmpeg/builds/), ubicado en `app/bin/ffmpeg.exe` (o disponible en el PATH del sistema).
-
----
-
-## Inicio rápido
-
-**Ejecutar la aplicación empaquetada (recomendado)**
-1. Descarga el paquete de la versión de CamTrapFlow: ver el [README principal](../README.md).
-2. Ejecuta `Img2WI.exe` (directamente o desde el CamTrapFlow Launcher). Sin instalación.
-
-**Ejecutar desde el código fuente**
-```bash
-# desde la carpeta Modulo1_Img2WI/
-python -m venv venv
-venv\Scripts\activate        # Windows
-pip install -r requirements.txt
-# coloca FFmpeg en app/bin/ffmpeg.exe (ver Requisitos)
-python app/main.py
-```
-
----
-
-## Uso
-
-1. Selecciona la carpeta que contiene tus videos.
-2. Define el intervalo de extracción (segundos entre fotogramas; 1 s es una elección común).
-3. Inicia el procesamiento.
-4. Las imágenes se guardan en una carpeta con marca temporal: `Img2WI_<nombre_carpeta>_HH-MM_DD_MM_AAAA/`.
-
-**Formatos soportados:** `.MP4` (wiutils, con FFmpeg de respaldo), `.MOV` y `.AVI` (FFmpeg).
-
----
-
-## Estructura del proyecto
-
-```
-Modulo1_Img2WI/
-├── app/
-│   ├── bin/ffmpeg.exe        # Binario FFmpeg (ver Requisitos / THIRD_PARTY_NOTICES)
-│   ├── main.py               # Punto de entrada
-│   ├── ui_main.py            # Interfaz gráfica
-│   └── processor.py          # Lógica de procesamiento
-├── resources/icons/          # Iconos de la aplicación e institucionales
-├── ExtractorCamtrap.spec     # Configuración PyInstaller
-├── requirements.txt
-├── THIRD_PARTY_NOTICES.txt
-└── README.md
-```
-
-## Compilar el ejecutable
-
-```bash
-python -m PyInstaller ExtractorCamtrap.spec --clean
-# salida: dist/Img2WI.exe (portable; incluye Python, PyQt5 y FFmpeg)
-```
-
-PyInstaller genera carpetas temporales `build/` y `dist/` (excluidas de Git). El antivirus puede marcar falsos positivos con ejecutables de PyInstaller.
-
----
-
-## Solución de problemas
-
-- **"FFmpeg no encontrado":** verifica que `ffmpeg.exe` esté en `app/bin/`, o instala FFmpeg en el PATH del sistema.
-- **"No se encontraron videos":** confirma que los archivos sean `.MP4/.MOV/.AVI` y no estén en carpetas ocultas.
-- **El ejecutable no abre:** ejecútalo como administrador, revisa que el antivirus no lo bloquee, o descárgalo de nuevo si está corrupto.
-- **Espacio en disco / tiempo:** intervalos menores producen más imágenes y tardan más; procesa lotes grandes por grupos.
-
----
-
-## Componentes de terceros
-
-Este módulo redistribuye el binario FFmpeg bajo su propia licencia. Ver
-[`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) y el aviso a nivel de
-repositorio [`THIRD_PARTY_NOTICES.txt`](../THIRD_PARTY_NOTICES.txt).
+- `app/main.py` inicia Qt. `app/ui.py` gestiona la ventana y el procesamiento en segundo plano.
+- `app/processor.py` coordina FFmpeg, determina las fechas de captura y escribe y verifica los metadatos EXIF.
+- `tests/` cubre las reglas de procesamiento y los estados de la interfaz con datos de prueba reproducibles.
+- Para verificar una compilación con videos de referencia, ejecute `python tests/validate_packaged_output.py "<carpeta_de_resultados>" <total_esperado>`. El script verifica el conteo y las fechas EXIF de salida.
 
 ## Licencia
 
-MIT — ver [`LICENSE`](../LICENSE).
+CamTrapFlow es una herramienta de uso público y gratuito: cualquier persona puede usarla, estudiarla, modificarla y redistribuirla bajo los términos de la GPL v3. El código propio de CamTrapFlow se distribuye bajo la [GNU GPL v3 o posterior](../LICENSE). Consulte los [avisos de terceros](THIRD_PARTY_NOTICES.txt) para conocer los términos de PyQt5, FFmpeg y los demás componentes incorporados.
 
-## Cómo citar
+## Cita sugerida
 
-Acevedo, C. C., & Díaz-Pulido, A. (2026). *CamTrapFlow (CTF): flujo de trabajo de escritorio, abierto y reproducible, para movilizar datos de biodiversidad de fototrampeo desde Wildlife Insights hacia GBIF (v1.0)* [Software]. Red OTUS, Instituto de Investigación de Recursos Biológicos Alexander von Humboldt. https://github.com/PEM-Humboldt/cam-trap-flow
-
-## Autoría
-
-**Cristian C. Acevedo** — Desarrollador principal. Bioingeniero (Universidad de Antioquia), Data Scientist. ORCID: [0000-0002-7864-0775](https://orcid.org/0000-0002-7864-0775)
-**Angélica Díaz-Pulido** — Coautora y coordinadora científica. Investigadora Adjunta, Centro de Estudios Socioecológicos y Cambio Global, Dirección de Conocimiento, Instituto de Investigación de Recursos Biológicos Alexander von Humboldt. ORCID: [0000-0003-4166-4084](https://orcid.org/0000-0003-4166-4084)
-
----
-
-*Módulo 1 de la suite CamTrapFlow (CTF) — Instituto de Investigación de Recursos Biológicos Alexander von Humboldt.*
+Acevedo, C. C., & Diaz-Pulido, A. (2026). *Img2WI: extracción de imágenes desde videos de cámaras trampa para creación de proyectos de fototrampeo en Wildlife Insights*. [Primer módulo del aplicativo CamTrapFlow]. En: Acevedo, C. C., & Diaz-Pulido, A. (2026). CamTrapFlow (CTF) Herramienta de trabajo de escritorio, abierto y reproducible, para procesar y analizar datos de biodiversidad obtenidos por fototrampeo (v1.1.0) [Software]. Red OTUS, Instituto de Investigación de Recursos Biológicos Alexander von Humboldt.

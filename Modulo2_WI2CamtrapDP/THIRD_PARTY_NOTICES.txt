@@ -5,21 +5,25 @@ WI2CamtrapDP redistributes and/or depends on the following third-party
 components, each under its own license. See the repository-level
 THIRD_PARTY_NOTICES.txt for the full list and details.
 
-Camtrap Data Package (Camtrap DP) — schemas, version 1.0
+Camtrap Data Package (Camtrap DP) — schemas, version 1.0.2
 - Project: https://camtrap-dp.tdwg.org  ·  https://github.com/tdwg/camtrap-dp
 - Maintained by Biodiversity Information Standards (TDWG).
-- This module bundles the Camtrap DP 1.0 JSON schemas under
+- This module bundles the Camtrap DP 1.0.2 JSON schemas under
   camtrapdp/schemas/ (camtrap-dp-profile.json, deployments-table-schema.json,
   media-table-schema.json, observations-table-schema.json) to generate and
-  validate Camtrap DP packages. These files are authored by the TDWG
-  Camtrap DP maintainers and are redistributed for interoperability;
-  attribution remains with the original authors.
+  validate Camtrap DP packages.
+- License: MIT. Copyright (c) 2021 Camtrap DP Development Team.
+- The license text is included as camtrapdp/schemas/LICENSE.txt.
+- Upstream license: https://github.com/tdwg/camtrap-dp/blob/1.0.2/LICENSE
 
-Python dependencies (installed via pip, not redistributed as binaries):
-- PyQt5 — GPL v3 or commercial (Riverbank).
-- pandas, numpy — BSD-3-Clause.
-- python-dateutil — Apache-2.0 / BSD.  ·  pytz — MIT.
-- frictionless — MIT.  ·  requests — Apache-2.0.  ·  tatsu — BSD-2-Clause.
+Direct Python dependencies (see requirements.txt):
+- PyQt5 5.15.11 — GPL v3 or commercial (Riverbank).
+- Qt 5.15.2 — see the terms provided with PyQt5-Qt5 for the bundled Qt libraries.
+- pandas 3.0.6, numpy 2.5.3 — BSD-3-Clause.
+- pytz 2026.5 — MIT.
+- frictionless 5.19.1 — MIT.
 
-Versions and exact licenses should be verified against the dependencies
-actually installed (see requirements.txt) before each public release.
+The executable can also contain transitive dependencies installed by these
+packages, including python-dateutil, requests and TatSu. Their notices remain
+available in the distributions installed from PyPI. PyInstaller 6.22.3 is used
+only as a build tool and is declared separately in requirements-build.txt.

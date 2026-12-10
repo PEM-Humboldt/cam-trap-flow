@@ -1,21 +1,57 @@
-THIRD-PARTY NOTICES — Module 1 (Img2WI)
-========================================
+THIRD-PARTY NOTICES — IMG2WI
+============================
 
-Img2WI redistributes and/or depends on the following third-party components,
-each under its own license. See the repository-level THIRD_PARTY_NOTICES.txt
-for the full list and details.
+Img2WI depends on the components listed below. Each component retains its own
+copyright and license. CamTrapFlow is licensed under GNU GPL v3 or later.
 
-FFmpeg (https://ffmpeg.org)
-- Used for video decoding and frame extraction.
-- Licensed under LGPL v2.1+ or GPL v2+ depending on the build/components.
-- The redistributed binary (app/bin/ffmpeg.exe) must ship with FFmpeg's own
-  license file and a statement of the exact build/version used. Recommended
-  static x64 builds: https://www.gyan.dev/ffmpeg/builds/
-- FFmpeg is NOT relicensed under MIT.
+FFmpeg
+------
+Project: https://ffmpeg.org/
+Use: video inspection, decoding and frame extraction.
+License: LGPL v2.1+ or GPL v2+, depending on the selected build and components.
 
-PyQt5 — GPL v3 or commercial (Riverbank). Imposes GPL obligations on the
-distributed binary; review before publishing releases.
+FFmpeg is not stored in the public CamTrapFlow repository. Developers obtain a
+local build as described in README.md. The institutional build validated for
+Img2WI 1.1.0 uses FFmpeg 8.1.4 and declares --enable-gpl and --enable-version3; that specific binary
+is GPL v3 or later. build.ps1 records its version, configuration and SHA-256 in
+dist/BUILD_INFO.txt.
 
-wiutils — Apache-2.0 (verify installed version). https://github.com/PEM-Humboldt/wiutils
+PyQt5 5.15.11
+-------------
+Project: https://www.riverbankcomputing.com/software/pyqt/
+Use: desktop graphical interface.
+License: GNU GPL v3 or Riverbank Commercial License. PyQt5 is not LGPL.
 
-PyInstaller — GPL v2+ with packaging exception (build tooling only).
+Qt 5.15.2
+---------
+Project: https://www.qt.io/
+Use: runtime libraries installed by the PyQt5 wheel.
+License: primarily LGPL v3 for the components used by Img2WI; see the license
+files included with the installed PyQt5-Qt5 package.
+
+piexif 1.1.3
+------------
+Project: https://github.com/hMatoba/Piexif
+Use: writing and verifying EXIF timestamps.
+License: MIT.
+
+Pillow 12.3.0
+-------------
+Project: https://python-pillow.org/
+Use: build-time conversion of the application icon.
+License: HPND.
+
+PyInstaller 6.22.3
+------------------
+Project: https://pyinstaller.org/
+Use: creation of the portable Windows executable.
+License: GPL v2+ with a bootloader exception that permits packaging programs
+under other licenses.
+
+Public distribution
+-------------------
+Img2WI is included in CamTrapFlow.exe. The public release is prepared under
+GNU GPL v3, with the applicable license texts and corresponding source of the
+bundled components.
+See ../docs/DISTRIBUCION_WINDOWS.md for the FFmpeg reference build and
+release requirements.

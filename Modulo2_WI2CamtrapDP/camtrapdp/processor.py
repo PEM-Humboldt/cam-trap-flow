@@ -1,65 +1,48 @@
-# -*- coding: utf-8 -*-
-"""
-WI2CamtrapDP - Módulo de Procesamiento Principal
-==================================================
-
-Transforma exportaciones de Wildlife Insights (formato ZIP de proyecto) al estándar
-Camtrap Data Package v1.0.2, generando los archivos CSV y metadatos requeridos.
-
-Funcionalidades principales:
-    - Extracción y normalización de datos desde ZIP de Wildlife Insights
-    - Conversión de timestamps a formato ISO 8601 UTC
-    - Construcción de deployments.csv con datos de despliegues de cámaras
-    - Generación de media.csv con información de archivos multimedia
-    - Creación de observations.csv con registros de observaciones
-    - Producción de datapackage.json con metadatos del conjunto de datos
-    - Validación con Frictionless Framework (opcional)
-    - Empaquetado en ZIP con timestamp
-
-Estructura de salida:
-    WI2CamtrapDP_<nombre-proyecto>_<timestamp>/
-    └── output/
-        ├── deployments.csv
-        ├── media.csv
-        ├── observations.csv
-        └── datapackage.json
-
-Módulo: processor.py
-Autor: Cristian C. Acevedo
-Organización: Instituto Humboldt - Red OTUS
-Versión: 1.0.0
-Última actualización: 28 de enero de 2026
-"""
+"""Conversión de una exportación de proyecto de Wildlife Insights a Camtrap DP."""
 
 from __future__ import annotations
 
 import io
-import os
 import re
 import json
+import shutil
 import zipfile
 from pathlib import Path
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Callable
 
 import pandas as pd
 import numpy as np
 import unicodedata
 
-# ============================================================================
-# UTILIDADES GENERALES
-# ============================================================================
+from .validator import _validate_descriptor, validate_coverage_metadata
+
+
+class ProcessingCancelled(RuntimeError):
+    """Indica que el usuario solicitó detener el procesamiento en curso."""
+
+
+def _check_cancelled(is_cancelled: Callable[[], bool] | None) -> None:
+    """Interrumpe el flujo en un punto seguro cuando existe una solicitud de cancelación."""
+    if is_cancelled is not None and is_cancelled():
+        raise ProcessingCancelled(
+            "Procesamiento cancelado por el usuario. No se generaron archivos de salida. "
+            "Seleccione «Preparar nueva conversión» para comenzar de nuevo."
+        )
+
+def _format_count(value: int) -> str:
+    """Conteo con punto como separador de miles, por ejemplo 8.494."""
+    return f"{int(value):,}".replace(",", ".")
+
+
+def _format_percent(value: float) -> str:
+    """Porcentaje con un decimal y coma decimal, por ejemplo 0,1 %."""
+    return f"{value:.1f}".replace(".", ",") + " %"
+
 
 def _log(logger, msg: str):
-    """
-    Emite un mensaje de log de forma segura a través del callback proporcionado.
-    
-    Envuelve la llamada al logger en try-except para evitar que errores en el
-    sistema de logging interrumpan el procesamiento principal.
-    
-    Args:
-        logger: Función callback para logging (recibe un string)
-        msg: Mensaje a registrar
-    """
+    """Emite un mensaje sin permitir que el callback interrumpa el proceso."""
     try:
         logger(str(msg))
     except Exception:
@@ -67,49 +50,364 @@ def _log(logger, msg: str):
 
 
 def _progress(cb, pct: int, msg: str = ""):
-    """
-    Reporta progreso de forma segura a través del callback proporcionado.
-    
-    Emite actualizaciones de progreso con porcentaje y mensaje opcional.
-    Maneja errores silenciosamente para no interrumpir el procesamiento.
-    
-    Args:
-        cb: Función callback para progreso (recibe porcentaje y mensaje)
-        pct: Porcentaje de progreso (0-100)
-        msg: Mensaje descriptivo opcional
-    """
+    """Informa el avance sin permitir que el callback interrumpa el proceso."""
     try:
         cb(int(pct), str(msg))
     except Exception:
         pass
 
 
+def _format_csv_rows(rows: list[int]) -> str:
+    """Resume números de fila consecutivos sin omitir ninguna posición."""
+    ordered = sorted(set(int(row) for row in rows))
+    if not ordered:
+        return "ninguna"
+    ranges: list[str] = []
+    start = previous = ordered[0]
+    for current in ordered[1:]:
+        if current == previous + 1:
+            previous = current
+            continue
+        ranges.append(str(start) if start == previous else f"{start}–{previous}")
+        start = previous = current
+    ranges.append(str(start) if start == previous else f"{start}–{previous}")
+    return ", ".join(ranges)
+
+
+PROJECT_METADATA_FIELDS = {
+    "project_id": "identificador del proyecto",
+    "project_name": "nombre del proyecto",
+    "project_objectives": "objetivo o descripción del proyecto",
+    "project_admin": "persona responsable",
+    "project_admin_email": "correo de la persona responsable",
+    "project_admin_organization": "organización responsable",
+}
+
+
+def _is_missing(value) -> bool:
+    """Indica si un valor requerido está vacío o representa un nulo textual."""
+    if pd.isna(value):
+        return True
+    return str(value).strip().lower() in {"", "nan", "none", "null"}
+
+
+def _normalize_camera_tilts(deployments: pd.DataFrame, logger) -> pd.Series:
+    """Convierte orientaciones a grados enteros y registra las que quedan vacías."""
+    source = deployments.attrs.get("source_name", "deployments.csv")
+    known_angles = {"parallel": 0, "pointed downward": -10}
+    angles: list[int | None] = []
+    # La tabla de despliegues conserva el orden de los registros del CSV.
+    for row_number, (deployment_id, raw) in enumerate(
+        zip(deployments["deployment_id"], deployments["sensor_orientation"]), start=2
+    ):
+        if _is_missing(raw):
+            angles.append(None)
+            continue
+
+        value = str(raw).strip()
+        if value.casefold() in known_angles:
+            angles.append(known_angles[value.casefold()])
+            continue
+
+        try:
+            degrees = Decimal(value)
+        except InvalidOperation:
+            degrees = None
+        if (
+            degrees is not None
+            and degrees.is_finite()
+            and -90 <= degrees <= 90
+            and degrees == degrees.to_integral_value()
+        ):
+            angles.append(int(degrees))
+            continue
+
+        angles.append(None)
+        _log(
+            logger,
+            f"[WARN] Archivo '{source}' · fila CSV {row_number} · "
+            f"despliegue '{deployment_id}': sensor_orientation={value!r}. "
+            "Se dejó cameraTilt vacío porque el valor no representa un ángulo "
+            "entero entre -90 y 90 grados.",
+        )
+
+    return pd.Series(angles, index=deployments.index, dtype="Int64")
+
+
+def _validate_project_metadata(
+    projects: pd.DataFrame,
+    source_name: str,
+    logger=print,
+) -> dict[str, str]:
+    """Valida los metadatos que alimentan el descriptor y el correo de publicación."""
+    if projects.empty:
+        raise RuntimeError(
+            f"El archivo '{source_name}' no contiene registros. Se requiere una fila "
+            "con los metadatos del proyecto."
+        )
+
+    missing: list[tuple[str, str]] = []
+    row = projects.iloc[0]
+    for field, description in PROJECT_METADATA_FIELDS.items():
+        if field not in projects.columns or _is_missing(row.get(field)):
+            missing.append((field, description))
+
+    if missing:
+        for field, description in missing:
+            _log(
+                logger,
+                f"[ERROR] Archivo '{source_name}' · columna '{field}' · fila CSV: 2 · "
+                f"falta {description}.",
+            )
+        fields = ", ".join(f"'{field}'" for field, _ in missing)
+        raise RuntimeError(
+            "VALIDACIÓN DE METADATOS FALLIDA. "
+            f"Complete en '{source_name}', fila CSV 2, los campos requeridos: {fields}. "
+            "Estos valores son necesarios para construir datapackage.json y la plantilla "
+            "del correo de publicación."
+        )
+
+    return {
+        field: str(row[field]).strip()
+        for field in PROJECT_METADATA_FIELDS
+    }
+
+
+def _apply_image_record_quality_policy(
+    images: pd.DataFrame,
+    source_name: str,
+    logger=print,
+    maximum_error_fraction: float = 0.20,
+) -> tuple[pd.DataFrame, int]:
+    """Excluye registros reparables o detiene el flujo cuando superan el umbral."""
+    total_rows = len(images)
+    if total_rows == 0:
+        raise RuntimeError(f"El archivo '{source_name}' no contiene registros para convertir.")
+
+    required_columns = ("deployment_id", "timestamp", "location")
+    missing_columns = [column for column in required_columns if column not in images.columns]
+    if missing_columns:
+        columns = ", ".join(f"'{column}'" for column in missing_columns)
+        raise RuntimeError(
+            f"El archivo '{source_name}' no contiene las columnas requeridas {columns}. "
+            "Restaure la estructura original de la exportación de Wildlife Insights."
+        )
+
+    working = images.copy()
+    if "_source_csv_row" not in working.columns:
+        working["_source_csv_row"] = range(2, len(working) + 2)
+    source_rows = working["_source_csv_row"]
+    issues: dict[str, pd.Series] = {}
+    for column in required_columns:
+        issues[f"valor vacío en '{column}'"] = working[column].map(_is_missing)
+
+    # "No CV Result" suele aparecer en varias columnas taxonómicas de las mismas filas.
+    # Las columnas con exactamente las mismas filas afectadas se reportan en un único aviso.
+    no_cv_groups: dict[tuple, tuple[list[str], pd.Series]] = {}
+    for column in ("common_name", "genus", "species", "family", "order"):
+        if column in working.columns:
+            mask = working[column].astype(str).str.strip().str.casefold() == "no cv result"
+            if mask.any():
+                key = tuple(source_rows[mask].tolist())
+                columns, _ = no_cv_groups.setdefault(key, ([], mask))
+                columns.append(column)
+    for columns, mask in no_cv_groups.values():
+        names = ", ".join(f"'{column}'" for column in columns)
+        issues[f"'No CV Result' en {names}"] = mask
+
+    invalid_mask = pd.Series(False, index=working.index)
+    for mask in issues.values():
+        invalid_mask |= mask
+
+    affected_count = int(invalid_mask.sum())
+    if affected_count == 0:
+        return working, 0
+
+    fraction = affected_count / total_rows
+    level = "ERROR" if fraction > maximum_error_fraction else "WARN"
+    for reason, mask in issues.items():
+        rows = source_rows[mask].tolist()
+        if rows:
+            _log(
+                logger,
+                f"[{level}] Archivo '{source_name}' · {reason} · filas CSV: "
+                f"{_format_csv_rows(rows)}.",
+            )
+
+    percentage = fraction * 100
+    if fraction > maximum_error_fraction:
+        message = (
+            "VALIDACIÓN DE REGISTROS FALLIDA. "
+            f"{_format_count(affected_count)} de {_format_count(total_rows)} filas de '{source_name}' presentan "
+            f"problemas ({_format_percent(percentage)}), proporción que supera el límite del "
+            f"{maximum_error_fraction * 100:.0f} %. Revise las filas CSV indicadas."
+        )
+        _log(logger, f"[ERROR] {message}")
+        raise RuntimeError(message)
+
+    filtered = working.loc[~invalid_mask].copy().reset_index(drop=True)
+    _log(
+        logger,
+        f"[WARN] Se excluyeron {_format_count(affected_count)} de {_format_count(total_rows)} registros "
+        f"({_format_percent(percentage)}) de '{source_name}'. La conversión continuará con "
+        f"{_format_count(len(filtered))} registros utilizables.",
+    )
+    return filtered, affected_count
+
+
+def _apply_normalized_record_quality_policy(
+    images: pd.DataFrame,
+    source_name: str,
+    original_total: int,
+    already_excluded: int,
+    valid_deployments: set[str],
+    logger=print,
+    maximum_error_fraction: float = 0.20,
+) -> tuple[pd.DataFrame, int]:
+    """Controla fechas inválidas y referencias a despliegues inexistentes."""
+    issues = {
+        "marca de tiempo inválida": images["timestamp_iso"].isna(),
+        "deployment_id no existe en deployments.csv": ~images["deployment_id"].astype(str).isin(
+            valid_deployments
+        ),
+    }
+    invalid_mask = pd.Series(False, index=images.index)
+    for mask in issues.values():
+        invalid_mask |= mask
+    current_count = int(invalid_mask.sum())
+    if current_count == 0:
+        return images, already_excluded
+
+    level = (
+        "ERROR"
+        if (already_excluded + current_count) / original_total > maximum_error_fraction
+        else "WARN"
+    )
+    for reason, mask in issues.items():
+        rows = images.loc[mask, "_source_csv_row"].astype(int).tolist()
+        if rows:
+            _log(
+                logger,
+                f"[{level}] Archivo '{source_name}' · {reason} · filas CSV: "
+                f"{_format_csv_rows(rows)}.",
+            )
+
+    cumulative = already_excluded + current_count
+    fraction = cumulative / original_total
+    if fraction > maximum_error_fraction:
+        message = (
+            "VALIDACIÓN DE REGISTROS FALLIDA. "
+            f"{_format_count(cumulative)} de {_format_count(original_total)} filas de '{source_name}' presentan "
+            f"problemas ({_format_percent(fraction * 100)}), proporción que supera el límite del "
+            f"{maximum_error_fraction * 100:.0f} %. Revise las filas CSV indicadas."
+        )
+        _log(logger, f"[ERROR] {message}")
+        raise RuntimeError(message)
+
+    filtered = images.loc[~invalid_mask].copy().reset_index(drop=True)
+    _log(
+        logger,
+        f"[WARN] Se excluyeron {_format_count(current_count)} registros adicionales de '{source_name}' "
+        "por fechas inválidas o referencias de despliegue inexistentes.",
+    )
+    return filtered, cumulative
+
+
+def _normalize_camtrap_sex(value):
+    """Normaliza el sexo a female o male y deja vacíos los demás valores."""
+    if pd.isna(value):
+        return pd.NA
+    normalized = str(value).strip().lower()
+    return normalized if normalized in {"female", "male"} else pd.NA
+
+
+def _frictionless_report_messages(report) -> list[str]:
+    """Normaliza los diagnósticos globales y por recurso de Frictionless 5."""
+    messages: list[str] = []
+    error_labels = {
+        "constraint-error": "incumplimiento de restricción",
+        "type-error": "tipo de dato inválido",
+        "required-error": "valor requerido ausente",
+        "unique-error": "valor duplicado",
+        "foreign-key-error": "referencia inexistente",
+        "missing-cell": "celda ausente",
+        "extra-cell": "celda adicional",
+        "blank-header": "encabezado vacío",
+        "duplicate-header": "encabezado duplicado",
+    }
+    for task in getattr(report, "tasks", []):
+        descriptor = {}
+        try:
+            descriptor = task.to_descriptor()
+        except (AttributeError, TypeError):
+            pass
+
+        resource = getattr(task, "resource", None)
+        resource_name = (
+            getattr(task, "name", None)
+            or getattr(resource, "name", None)
+            or getattr(task, "place", None)
+            or getattr(resource, "path", None)
+            or descriptor.get("name")
+            or descriptor.get("place")
+            or "recurso"
+        )
+
+        for error in getattr(task, "errors", []):
+            error_descriptor = {}
+            try:
+                error_descriptor = error.to_descriptor()
+            except (AttributeError, TypeError):
+                pass
+
+            error_type = (
+                getattr(error, "type", None)
+                or error_descriptor.get("type")
+                or "error"
+            )
+            note = (
+                getattr(error, "note", None)
+                or error_descriptor.get("note")
+                or getattr(error, "message", None)
+                or error_descriptor.get("message")
+                or "Inconsistencia sin detalle adicional."
+            )
+            field = (
+                getattr(error, "field_name", None)
+                or getattr(error, "fieldName", None)
+                or error_descriptor.get("fieldName")
+            )
+            row = (
+                getattr(error, "row_number", None)
+                or getattr(error, "rowPosition", None)
+                or error_descriptor.get("rowNumber")
+                or error_descriptor.get("rowPosition")
+            )
+            cell = getattr(error, "cell", None) or error_descriptor.get("cell")
+
+            location = []
+            if field:
+                location.append(f"columna={field}")
+            if row:
+                location.append(f"fila={row}")
+            if cell not in (None, ""):
+                location.append(f"valor={cell!r}")
+            location_text = f" ({', '.join(location)})" if location else ""
+            error_label = error_labels.get(str(error_type), "inconsistencia estructural")
+            enum_match = re.search(r"constraint enum is (.+)", str(note), flags=re.IGNORECASE)
+            if enum_match:
+                detail = f"el valor debe pertenecer a {enum_match.group(1)}"
+            elif str(note).casefold().startswith("inconsistencia"):
+                detail = str(note)
+            else:
+                detail = "revise el valor de acuerdo con el esquema Camtrap DP"
+            messages.append(f"{resource_name}: {error_label}{location_text} · {detail}")
+
+    return messages
+
+
 def _slugify_name(s: str) -> str:
-    """
-    Convierte un nombre a formato slug válido para Camtrap-DP.
-    
-    Transforma cadenas a formato compatible con el estándar (minúsculas, sin acentos,
-    solo caracteres permitidos: a-z, 0-9, -, ., /).
-    
-    Proceso de transformación:
-        1. Normalización Unicode y eliminación de acentos
-        2. Conversión de espacios y guiones bajos a guiones
-        3. Eliminación de caracteres no permitidos
-        4. Limpieza de guiones/puntos al inicio y final
-    
-    Args:
-        s: Cadena a convertir a slug
-        
-    Returns:
-        str: Cadena en formato slug válido. Si el resultado está vacío,
-             retorna "wi-project" como valor por defecto.
-             
-    Example:
-        >>> _slugify_name("Mi Proyecto_2024")
-        'mi-proyecto-2024'
-        >>> _slugify_name("Estación #1 (Bogotá)")
-        'estacion-1-bogota'
-    """
+    """Normaliza el nombre del proyecto para usarlo como identificador del paquete."""
     # Normalización Unicode (NFD) y eliminación de acentos
     s = unicodedata.normalize("NFKD", str(s))
     s = s.encode("ascii", "ignore").decode("ascii")
@@ -130,24 +428,7 @@ def _slugify_name(s: str) -> str:
 
 
 def include_if_any(df: pd.DataFrame, col: str, series_like):
-    """
-    Agrega una columna al DataFrame solo si contiene al menos un valor no nulo/no vacío.
-    
-    Función auxiliar para agregar columnas opcionales de forma condicional,
-    evitando agregar columnas completamente vacías al resultado final.
-    
-    Args:
-        df: DataFrame destino donde se agregará la columna
-        col: Nombre de la columna a agregar
-        series_like: Datos a agregar (Series, lista, etc.)
-        
-    Returns:
-        None: Modifica el DataFrame in-place
-        
-    Note:
-        Si todos los valores son NaN o strings vacíos, la columna no se agrega.
-        Los errores se manejan silenciosamente para no interrumpir el flujo.
-    """
+    """Agrega una columna opcional si contiene al menos un valor informado."""
     try:
         s = pd.Series(series_like)
         
@@ -177,30 +458,7 @@ def include_if_any(df: pd.DataFrame, col: str, series_like):
 
 
 def to_iso_utc(value, tz_hint: str = "America/Bogota"):
-    """
-    Convierte timestamps a formato ISO 8601 UTC (terminado en 'Z').
-    
-    Normaliza diferentes formatos de fecha/hora a un formato estándar ISO 8601
-    en zona horaria UTC. Maneja timestamps naive (sin zona horaria) localizándolos
-    con la zona horaria sugerida antes de convertir a UTC.
-    
-    Args:
-        value: Valor a convertir (string, datetime, etc.)
-        tz_hint: Zona horaria a usar para timestamps naive (por defecto "America/Bogota")
-        
-    Returns:
-        str o pd.NA: String en formato ISO 8601 UTC ("YYYY-MM-DDTHH:MM:SSZ")
-                     o pd.NA si el valor es inválido o vacío
-                     
-    Example:
-        >>> to_iso_utc("2024-01-15 14:30:00", "America/Bogota")
-        '2024-01-15T19:30:00Z'
-        
-    Note:
-        - Timestamps naive se asumen en la zona horaria tz_hint
-        - Strings vacíos o "nan" retornan pd.NA
-        - Errores de conversión retornan pd.NA sin lanzar excepciones
-    """
+    """Convierte una fecha a ISO 8601 en UTC y usa tz_hint cuando falta la zona horaria."""
     if value is None:
         return pd.NA
     try:
@@ -208,12 +466,9 @@ def to_iso_utc(value, tz_hint: str = "America/Bogota"):
         if s == "" or s.lower() == "nan":
             return pd.NA
         
-        # Intento de parseo directo
-        # Wildlife Insights usa formato día/mes/año (internacional)
-        # Intentar primero con formato día/mes/año, luego con formato mes/día/año
+        # Da prioridad al formato día/mes/año.
         dt = pd.to_datetime(s, format="%d/%m/%Y %H:%M", utc=False, errors="coerce")
         if pd.isna(dt):
-            # Si falla, intentar sin especificar formato (pandas inferirá)
             dt = pd.to_datetime(s, utc=False, errors="coerce", dayfirst=False)
         if pd.isna(dt):
             return pd.NA
@@ -224,7 +479,7 @@ def to_iso_utc(value, tz_hint: str = "America/Bogota"):
                 # Localizar con zona horaria sugerida
                 dt = dt.tz_localize(tz_hint, nonexistent="shift_forward", ambiguous="NaT")
             except Exception:
-                # Fallback: asumir UTC si falla la localización
+                # Usa UTC si la zona de referencia no se puede aplicar.
                 dt = dt.tz_localize("UTC")
         
         # Convertir a UTC
@@ -235,31 +490,7 @@ def to_iso_utc(value, tz_hint: str = "America/Bogota"):
 
 
 def ext_to_mediatype(name: str) -> str:
-    """
-    Determina el tipo MIME de un archivo basándose en su extensión.
-    
-    Mapea extensiones de archivo comunes a sus tipos MIME correspondientes
-    según estándares web.
-    
-    Args:
-        name: Nombre del archivo con extensión
-        
-    Returns:
-        str: Tipo MIME correspondiente. Retorna "application/octet-stream"
-             para extensiones no reconocidas o entradas inválidas.
-             
-    Example:
-        >>> ext_to_mediatype("photo.jpg")
-        'image/jpeg'
-        >>> ext_to_mediatype("video.mp4")
-        'video/mp4'
-        >>> ext_to_mediatype("archivo.xyz")
-        'application/octet-stream'
-        
-    Supported types:
-        Imágenes: jpg, jpeg, png, gif, bmp, tif, tiff
-        Videos: mp4, avi
-    """
+    """Identifica el tipo MIME a partir de la extensión del archivo."""
     if not isinstance(name, str):
         return "application/octet-stream"
     
@@ -286,30 +517,7 @@ def ext_to_mediatype(name: str) -> str:
 
 
 def map_capture_method_from_text(txt: str) -> str:
-    """
-    Infiere el método de captura (captureMethod) desde texto libre.
-    
-    Analiza descripciones textuales para determinar el método de captura
-    según el vocabulario controlado de Camtrap-DP.
-    
-    Args:
-        txt: Texto descriptivo del método de captura
-        
-    Returns:
-        str: Método de captura inferido:
-             - "manual": Si contiene palabras como "manual", "bait", "lure"
-             - "timeLapse": Si contiene "time" y "lapse"
-             - "activityDetection": Valor por defecto (PIR/sensor de movimiento)
-             
-    Example:
-        >>> map_capture_method_from_text("motion sensor camera")
-        'activityDetection'
-        >>> map_capture_method_from_text("time lapse photography")
-        'timeLapse'
-        
-    Note:
-        La heurística es básica y puede refinarse según necesidades.
-    """
+    """Interpreta el método de captura y usa actividad como valor predeterminado."""
     if not isinstance(txt, str):
         return "activityDetection"
     
@@ -328,24 +536,7 @@ def map_capture_method_from_text(txt: str) -> str:
 
 
 def classify_observation_and_scientific_name(row):
-    """
-    Clasifica observationType y scientificName basado en common_name y campos taxonómicos.
-    
-    PRIORIDAD CORRECTA para scientificName (cascada taxonómica):
-    1. genus + species (nombre científico completo: "Dasyprocta punctata")
-    2. genus (solo género: "Didelphis")
-    3. family (familia: "Dasyproctidae")
-    4. order (orden: "Rodentia")
-    5. class (clase: "Mammalia")
-    6. "Animalia" (por defecto)
-    
-    NOTA IMPORTANTE:
-    - common_name NO se usa en la cascada taxonómica
-    - common_name se mapea únicamente a vernacularName
-    - La cascada taxonómica usa solo campos científicos formales
-    
-    Retorna: (observationType, scientificName)
-    """
+    """Determina el tipo de observación y el nombre científico según la identificación de origen."""
     common_name = str(row.get("common_name", "")).strip()
     scientific_name_norm = str(row.get("scientific_name_norm", "")).strip()
     genus = str(row.get("genus", "")).strip()
@@ -357,9 +548,7 @@ def classify_observation_and_scientific_name(row):
     # Normalizar common_name para comparaciones
     common_lower = common_name.lower()
     
-    # ========================================================================
-    # CASOS ESPECIALES (basados en common_name)
-    # ========================================================================
+    # Identificaciones especiales según el nombre común
     
     # 1. Human cases
     if common_lower in {"human", "human-camera trapper"}:
@@ -387,9 +576,7 @@ def classify_observation_and_scientific_name(row):
     elif common_lower == "unclassified":
         return "unclassified", "blank"
     
-    # ========================================================================
-    # CASCADA TAXONÓMICA (casos normales con datos científicos)
-    # ========================================================================
+    # Clasificación según el rango taxonómico
     else:
         scientific_name = None
         
@@ -428,26 +615,7 @@ def classify_observation_and_scientific_name(row):
 
 
 def human_or_blank(is_blank, common_name: str | None) -> str:
-    """
-    [DEPRECADA] Clasifica observación como 'blank', 'human' o 'animal'.
-    
-    NOTA IMPORTANTE:
-        Esta función se mantiene por compatibilidad con versiones anteriores
-        pero YA NO SE USA en el procesamiento actual.
-        
-        La lógica de clasificación ahora se maneja en:
-        classify_observation_and_scientific_name()
-    
-    Args:
-        is_blank: Indicador de imagen en blanco (1/0)
-        common_name: Nombre común de la especie observada
-        
-    Returns:
-        str: Tipo de observación ("blank", "human" o "animal")
-        
-    Deprecated:
-        Desde v1.0.0. Usar classify_observation_and_scientific_name() en su lugar.
-    """
+    """Clasificación heredada de observaciones como blank, human o animal."""
     try:
         # Wildlife Insights marca is_blank 1/0; si blank, tipo 'blank'
         if int(is_blank) == 1:
@@ -463,26 +631,7 @@ def human_or_blank(is_blank, common_name: str | None) -> str:
 
 
 def _schemas_dir() -> Path | None:
-    """
-    Localiza el directorio que contiene los schemas JSON de Camtrap-DP.
-    
-    Busca la carpeta 'schemas' que contiene los archivos de definición de esquemas
-    (deployments-table-schema.json, media-table-schema.json, observations-table-schema.json)
-    en varias ubicaciones posibles relativas al módulo actual.
-    
-    Ubicaciones de búsqueda (en orden):
-        1. <directorio_actual>/schemas/
-        2. <directorio_padre>/schemas/
-        3. <directorio_actual>/camtrapdp/schemas/
-    
-    Returns:
-        Path o None: Ruta al directorio de schemas si existe, None si no se encuentra
-        
-    Example:
-        >>> schemas = _schemas_dir()
-        >>> if schemas:
-        ...     dep_schema = schemas / "deployments-table-schema.json"
-    """
+    """Localiza la carpeta de esquemas en el código fuente o en el ejecutable."""
     here = Path(__file__).resolve().parent
     candidates = [
         here / "schemas",
@@ -496,29 +645,7 @@ def _schemas_dir() -> Path | None:
 
 
 def _align_df_to_local_schema(df: pd.DataFrame, schema_path: Path) -> pd.DataFrame:
-    """
-    Alinea las columnas de un DataFrame con un schema JSON de Camtrap-DP.
-    
-    Lee el schema JSON y reorganiza el DataFrame para que:
-        1. Todas las columnas del schema estén presentes (crea faltantes como vacías)
-        2. Las columnas estén en el orden especificado por el schema
-    
-    Args:
-        df: DataFrame a alinear
-        schema_path: Ruta al archivo JSON con el schema (formato Table Schema)
-        
-    Returns:
-        pd.DataFrame: DataFrame alineado con columnas del schema.
-                      Si falla la lectura del schema, retorna el DataFrame original.
-                      
-    Note:
-        No realiza casting de tipos estricto, solo organización de columnas.
-        Columnas en el DataFrame que no estén en el schema se descartan.
-        
-    Example:
-        >>> schema = Path("deployments-table-schema.json")
-        >>> df_aligned = _align_df_to_local_schema(df, schema)
-    """
+    """Ordena y completa las columnas según el esquema local."""
     try:
         # Leer schema JSON
         schema = json.loads(Path(schema_path).read_text(encoding="utf-8"))
@@ -539,76 +666,84 @@ def _align_df_to_local_schema(df: pd.DataFrame, schema_path: Path) -> pd.DataFra
     return df
 
 
-# ============================================================================
-# FUNCIONES CORE: LECTURA Y CONSTRUCCIÓN
-# ============================================================================
+# Lectura de la exportación y esquemas
 
-def _load_csv_from_zip(zf: zipfile.ZipFile, name_contains: str) -> pd.DataFrame:
-    """
-    Extrae y carga un archivo CSV desde un archivo ZIP.
-    
-    Busca el primer archivo CSV dentro del ZIP cuyo nombre contenga la cadena
-    especificada (búsqueda case-insensitive) y lo carga como DataFrame.
-    
-    Args:
-        zf: Objeto ZipFile abierto para lectura
-        name_contains: Subcadena a buscar en nombres de archivos (ej: "images", "deploy")
-        
-    Returns:
-        pd.DataFrame: DataFrame con los datos del CSV encontrado.
-                      Si no se encuentra ningún archivo coincidente,
-                      retorna un DataFrame vacío.
-                      
-    Example:
-        >>> with zipfile.ZipFile("export.zip") as zf:
-        ...     images = _load_csv_from_zip(zf, "images")
-        ...     deploys = _load_csv_from_zip(zf, "deploy")
-        
-    Note:
-        La búsqueda es case-insensitive para mayor flexibilidad.
-    """
-    name_contains = name_contains.lower()
+def _load_csv_from_zip(zf: zipfile.ZipFile, dataset: str) -> pd.DataFrame:
+    """Lee un CSV requerido del ZIP y conserva la numeración de las filas de origen."""
+    dataset = dataset.lower().strip()
+    exact_names = {
+        "projects": "projects.csv",
+        "cameras": "cameras.csv",
+        "deployments": "deployments.csv",
+    }
+    if dataset not in {*exact_names, "images"}:
+        raise ValueError(f"Conjunto de datos ZIP no reconocido: {dataset!r}")
+
+    candidates = []
     for info in zf.infolist():
-        if info.filename.lower().endswith(".csv") and name_contains in info.filename.lower():
-            with zf.open(info) as fp:
-                data = fp.read()
-                return pd.read_csv(io.BytesIO(data), low_memory=False)
-    return pd.DataFrame()
+        base_name = Path(info.filename).name.lower()
+        if dataset == "images":
+            matches = base_name.startswith("images_") and base_name.endswith(".csv")
+        else:
+            matches = base_name == exact_names[dataset]
+        if matches and not info.is_dir():
+            candidates.append(info)
+
+    if not candidates:
+        expected = "images_*.csv" if dataset == "images" else exact_names[dataset]
+        raise ValueError(f"El ZIP no contiene el archivo requerido '{expected}'.")
+    if len(candidates) > 1:
+        names = ", ".join(info.filename for info in candidates)
+        raise ValueError(
+            f"El ZIP contiene varios archivos para '{dataset}': {names}. "
+            "Esto corresponde a una iniciativa de Wildlife Insights. Seleccione un ZIP "
+            "válido que contenga la exportación de un único proyecto."
+        )
+
+    data = zf.read(candidates[0])
+    decode_errors = []
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            frame = pd.read_csv(io.BytesIO(data), encoding=encoding, low_memory=False)
+            frame.attrs["source_name"] = Path(candidates[0].filename).name
+            return frame
+        except UnicodeDecodeError as exc:
+            decode_errors.append(f"{encoding}: {exc}")
+        except pd.errors.EmptyDataError as exc:
+            raise ValueError(
+                f"El archivo '{candidates[0].filename}' está vacío o no contiene "
+                "encabezados CSV válidos."
+            ) from exc
+        except pd.errors.ParserError as exc:
+            technical = str(exc)
+            line_match = re.search(r"line\s+(\d+)", technical, flags=re.IGNORECASE)
+            fields_match = re.search(
+                r"Expected\s+(\d+)\s+fields?.*?saw\s+(\d+)",
+                technical,
+                flags=re.IGNORECASE,
+            )
+            location = f" en la fila CSV {line_match.group(1)}" if line_match else ""
+            detail = ""
+            if fields_match:
+                detail = (
+                    f" Se esperaban {fields_match.group(1)} campos, pero se encontraron "
+                    f"{fields_match.group(2)}."
+                )
+            raise ValueError(
+                f"No fue posible interpretar '{candidates[0].filename}' como archivo CSV. "
+                f"La estructura de columnas no es consistente{location}.{detail} "
+                "Revise delimitadores adicionales, comillas sin cerrar o cambios manuales "
+                "en esa fila."
+            ) from exc
+
+    raise ValueError(
+        f"No fue posible leer '{candidates[0].filename}' con una codificación compatible. "
+        + " | ".join(decode_errors)
+    )
 
 
 def _ensure_work_dir(zip_path: Path, out_dir: Path, overwrite: bool) -> Path:
-    """
-    Crea el directorio de trabajo para almacenar resultados del procesamiento.
-    
-    Genera una estructura de directorios con timestamp para organizar los archivos
-    de salida. Si overwrite=True, limpia el contenido existente.
-    
-    Estructura creada:
-        <out_dir>/
-        └── WI2CamtrapDP_<nombre-zip>_<YYYYMMDD_HHMMSS>/
-            └── output/
-                ├── deployments.csv
-                ├── media.csv
-                ├── observations.csv
-                └── datapackage.json
-    
-    Args:
-        zip_path: Ruta del archivo ZIP de entrada (se usa su nombre)
-        out_dir: Directorio base donde crear la estructura
-        overwrite: Si True, limpia contenido existente del directorio output
-        
-    Returns:
-        Path: Ruta al directorio de trabajo creado (sin incluir /output/)
-        
-    Example:
-        >>> work_dir = _ensure_work_dir(
-        ...     Path("project.zip"),
-        ...     Path("/output"),
-        ...     overwrite=True
-        ... )
-        >>> print(work_dir)
-        /output/WI2CamtrapDP_project_20250123_143022
-    """
+    """Reserva la carpeta de salida y agrega un sufijo si el nombre ya existe y se conserva la salida anterior."""
     from datetime import datetime
     
     # Generar timestamp para nombre único
@@ -616,6 +751,13 @@ def _ensure_work_dir(zip_path: Path, out_dir: Path, overwrite: bool) -> Path:
     name = f"WI2CamtrapDP_{Path(zip_path).stem}_{timestamp}"
     work_dir = Path(out_dir) / name
     output = work_dir / "output"
+
+    if work_dir.exists() and not overwrite:
+        suffix = 2
+        while (Path(out_dir) / f"{name}_{suffix}").exists():
+            suffix += 1
+        work_dir = Path(out_dir) / f"{name}_{suffix}"
+        output = work_dir / "output"
     
     # Limpiar si existe y overwrite=True
     if output.exists() and overwrite:
@@ -633,21 +775,7 @@ def _ensure_work_dir(zip_path: Path, out_dir: Path, overwrite: bool) -> Path:
 
 
 def _infer_field_type(series: pd.Series) -> str:
-    """
-    Infiere el tipo de dato de una columna para el schema JSON.
-    
-    Determina el tipo apropiado según el vocabulario de Table Schema
-    (integer, number, boolean, string).
-    
-    Args:
-        series: Serie de pandas a analizar
-        
-    Returns:
-        str: Tipo inferido ("integer", "number", "boolean", "string")
-        
-    Note:
-        Si falla la inferencia, retorna "string" como tipo por defecto.
-    """
+    """Infiere el tipo Frictionless de una columna a partir de su tipo en pandas."""
     try:
         if pd.api.types.is_integer_dtype(series):
             return "integer"
@@ -661,27 +789,84 @@ def _infer_field_type(series: pd.Series) -> str:
 
 
 def _schema_from_df(df: pd.DataFrame):
-    """
-    Genera un schema básico JSON a partir de un DataFrame.
-    
-    Crea un diccionario con formato Table Schema que describe
-    los campos del DataFrame (nombre y tipo de cada columna).
-    
-    Args:
-        df: DataFrame del cual generar el schema
-        
-    Returns:
-        dict: Schema en formato Table Schema con estructura:
-              {"fields": [{"name": str, "type": str}, ...]}
-              
-    Example:
-        >>> df = pd.DataFrame({"id": [1, 2], "name": ["A", "B"]})
-        >>> schema = _schema_from_df(df)
-        >>> schema
-        {'fields': [{'name': 'id', 'type': 'integer'},
-                    {'name': 'name', 'type': 'string'}]}
-    """
+    """Construye un esquema tabular de respaldo a partir de las columnas."""
     return {"fields": [{"name": str(c), "type": _infer_field_type(df[c])} for c in df.columns]}
+
+
+def _build_spatial_coverage(deployments: pd.DataFrame) -> dict | None:
+    """Construye la cobertura espacial GeoJSON a partir de coordenadas válidas."""
+    if "longitude" not in deployments.columns or "latitude" not in deployments.columns:
+        return None
+
+    coordinates = pd.DataFrame({
+        "longitude": pd.to_numeric(deployments["longitude"], errors="coerce"),
+        "latitude": pd.to_numeric(deployments["latitude"], errors="coerce"),
+    }).dropna()
+    coordinates = coordinates[
+        coordinates["longitude"].between(-180, 180)
+        & coordinates["latitude"].between(-90, 90)
+    ].drop_duplicates()
+
+    if coordinates.empty:
+        return None
+
+    min_lon = float(coordinates["longitude"].min())
+    min_lat = float(coordinates["latitude"].min())
+    max_lon = float(coordinates["longitude"].max())
+    max_lat = float(coordinates["latitude"].max())
+    bbox = [min_lon, min_lat, max_lon, max_lat]
+
+    if len(coordinates) == 1:
+        return {
+            "type": "Point",
+            "bbox": bbox,
+            "coordinates": [min_lon, min_lat],
+        }
+
+    return {
+        "type": "Polygon",
+        "bbox": bbox,
+        "coordinates": [[
+            [min_lon, min_lat],
+            [max_lon, min_lat],
+            [max_lon, max_lat],
+            [min_lon, max_lat],
+            [min_lon, min_lat],
+        ]],
+    }
+
+
+def _build_temporal_coverage(deployments: pd.DataFrame) -> dict | None:
+    """Resume el primer inicio y el último final de los despliegues."""
+    if "deploymentStart" not in deployments.columns or "deploymentEnd" not in deployments.columns:
+        return None
+
+    starts = pd.to_datetime(deployments["deploymentStart"], errors="coerce", utc=True).dropna()
+    ends = pd.to_datetime(deployments["deploymentEnd"], errors="coerce", utc=True).dropna()
+    if starts.empty or ends.empty:
+        return None
+
+    return {
+        "start": starts.min().date().isoformat(),
+        "end": ends.max().date().isoformat(),
+    }
+
+
+def _build_taxonomic_coverage(observations: pd.DataFrame) -> list[dict]:
+    """Lista los nombres científicos únicos presentes en las observaciones."""
+    if "scientificName" not in observations.columns:
+        return []
+
+    ignored_values = {"", "blank", "nan", "none", "null"}
+    names = {
+        str(value).strip()
+        for value in observations["scientificName"].dropna()
+        if str(value).strip().lower() not in ignored_values
+    }
+    return [
+        {"scientificName": name}
+        for name in sorted(names, key=str.casefold)
+    ]
 
 
 def _build_datapackage_min(work_dir: Path,
@@ -691,15 +876,10 @@ def _build_datapackage_min(work_dir: Path,
                            projects: pd.DataFrame,
                            timezone_hint="America/Bogota",
                            schema_paths: dict | None = None):
-    """
-    Genera datapackage.json mínimo pero válido. Usa table-schemas locales si existen,
-    si no, infiere con _schema_from_df.
-    """
+    """Construye el descriptor Camtrap DP con los metadatos requeridos para el SiB."""
     # Función auxiliar para construir el array de licencias
     def _build_licenses_array(data_license: str, media_license: str) -> list:
-        """
-        Construye el array de licencias según el estándar Camtrap-DP
-        """
+        """Construye las declaraciones de licencia de datos y medios."""
         licenses = []
         
         # Normalizar licencias vacías o no válidas
@@ -787,9 +967,7 @@ def _build_datapackage_min(work_dir: Path,
     pkg_name  = projects.get("project_name", pd.Series(["wi-project"])).iloc[0] if not projects.empty else "wi-project"
     pkg_title = projects.get("project_name", pd.Series(["WI Project"])).iloc[0] if not projects.empty else "WI Project"
 
-    # ========================================================================
-    # CONSTRUCCIÓN DEL OBJETO PROJECT CON TRANSFORMACIONES DE VOCABULARIO
-    # ========================================================================
+    # Metadatos del proyecto
     
     # Transformar captureMethod: project_sensor_method (WI) → captureMethod (Camtrap-DP)
     # Diccionario: "Image" → "media", "Sequence" → "event"
@@ -797,10 +975,10 @@ def _build_datapackage_min(work_dir: Path,
         """Transforma project_sensor_method a captureMethod (array)"""
         val_normalized = str(val).strip()
         
-        if val_normalized == "Image":
-            return ["media"]
-        elif val_normalized == "Sequence":
-            return ["event"]
+        if val_normalized == "Sensor Detection":
+            return ["activityDetection"]
+        elif val_normalized == "Time Lapse":
+            return ["timeLapse"]
         elif val_normalized:
             # Si hay valor pero no coincide con el diccionario, usarlo tal cual
             return [val_normalized]
@@ -870,27 +1048,11 @@ def _build_datapackage_min(work_dir: Path,
         "individualAnimals": _transform_individual_animals(proj_indiv_animals)
     }
     
-    # ========================================================================
-    # CONSTRUCCIÓN DEL OBJETO CONTRIBUTORS
-    # ========================================================================
+    # Personas y organizaciones contribuyentes
     
     # Extraer firstName y lastName desde project_admin
     def _extract_name_parts(full_name: str) -> tuple:
-        """
-        Extrae firstName (primera palabra) y lastName (segunda palabra) de un nombre completo.
-        
-        Args:
-            full_name: Nombre completo (ej: "Catalina Silva")
-            
-        Returns:
-            tuple: (firstName, lastName)
-            
-        Example:
-            >>> _extract_name_parts("Catalina Silva")
-            ('Catalina', 'Silva')
-            >>> _extract_name_parts("Juan")
-            ('Juan', '')
-        """
+        """Separa el nombre y el apellido del contacto para el descriptor."""
         name_normalized = str(full_name).strip()
         
         # Dividir el nombre en palabras
@@ -952,32 +1114,22 @@ def _build_datapackage_min(work_dir: Path,
             },
         ],
     }
+
+    # Metadatos oficiales adicionales. Los campos previamente validados por el
+    # SiB Colombia se conservan sin cambios; estas coberturas son aditivas.
+    spatial = _build_spatial_coverage(dep_df)
+    temporal = _build_temporal_coverage(dep_df)
+    if spatial is not None:
+        datapackage["spatial"] = spatial
+    if temporal is not None:
+        datapackage["temporal"] = temporal
+    datapackage["taxonomic"] = _build_taxonomic_coverage(obs_df)
+
     return datapackage 
 
 
 def _make_result_zip(work_dir: Path, overwrite: bool = False) -> str:
-    """
-    Crea un archivo ZIP con los resultados del procesamiento Camtrap-DP.
-    
-    Empaqueta los archivos generados (CSVs y datapackage.json) en un ZIP
-    para facilitar distribución y publicación.
-    
-    Args:
-        work_dir: Directorio de trabajo que contiene la carpeta output/
-        overwrite: Si True, sobrescribe el ZIP si ya existe
-        
-    Returns:
-        str: Ruta completa del archivo ZIP creado
-        
-    Example:
-        >>> zip_path = _make_result_zip(Path("/output/WI2CamtrapDP_project_20250123"))
-        >>> print(zip_path)
-        /output/WI2CamtrapDP_project_20250123/WI2CamtrapDP_project_20250123.zip
-        
-    Note:
-        El ZIP contendrá la carpeta output/ con todos los archivos generados.
-        Usa compresión DEFLATE para reducir tamaño.
-    """
+    """Empaqueta los recursos de output/ en el ZIP de la conversión."""
     zip_path = work_dir / f"{work_dir.name}.zip"
     
     # Eliminar ZIP existente si overwrite=True
@@ -994,11 +1146,9 @@ def _make_result_zip(work_dir: Path, overwrite: bool = False) -> str:
     return str(zip_path)
 
 
-# ============================================================================
-# API PRINCIPAL: PROCESO DE CONVERSIÓN
-# ============================================================================
+# Conversión a Camtrap DP
 
-def process_zip(
+def _process_zip_impl(
     zip_path: Path,
     out_dir: Path,
     logger=print,
@@ -1007,173 +1157,89 @@ def process_zip(
     make_zip: bool = True,
     overwrite: bool = False,
     timezone_hint: str = "America/Bogota",
+    is_cancelled: Callable[[], bool] | None = None,
+    _work_dir_state: dict | None = None,
 ):
-    """
-    Procesa una exportación de Wildlife Insights y la convierte a Camtrap-DP v1.0.2.
-    
-    Función principal que orquesta todo el flujo de conversión: extracción de datos,
-    normalización, construcción de tablas Camtrap-DP, validación y empaquetado.
-    
-    Flujo de procesamiento:
-        1. Validación de entrada y extracción de CSVs del ZIP
-        2. Validación temprana de completitud de datos ("No CV Result", etc.)
-        3. Normalización de timestamps y campos taxonómicos
-        4. Construcción de deployments.csv (despliegues de cámaras)
-        5. Construcción de media.csv (archivos multimedia)
-        6. Construcción de observations.csv (registros de observaciones)
-        7. Generación de datapackage.json con metadatos
-        8. Validación con Frictionless Framework (opcional)
-        9. Creación de ZIP final (opcional)
-    
-    Args:
-        zip_path: Ruta al archivo ZIP de exportación de Wildlife Insights (proyecto)
-        out_dir: Directorio base donde se creará la carpeta de resultados
-        logger: Función callback para mensajes de log (recibe str)
-        report_progress: Función callback para progreso (recibe int, str)
-        validate: Si True, valida el datapackage con Frictionless Framework
-        make_zip: Si True, crea un ZIP final con todos los archivos generados
-        overwrite: Si True, sobrescribe directorios/archivos existentes
-        timezone_hint: Zona horaria por defecto para timestamps naive
-        
-    Returns:
-        str: Ruta del directorio de trabajo creado (WI2CamtrapDP_<nombre>_<timestamp>)
-        
-    Raises:
-        FileNotFoundError: Si el archivo ZIP no existe
-        RuntimeError: Si hay errores de validación de datos o campos requeridos vacíos
-        
-    Example:
-        >>> work_dir = process_zip(
-        ...     zip_path=Path("export.zip"),
-        ...     out_dir=Path("/output"),
-        ...     validate=True,
-        ...     make_zip=True,
-        ...     timezone_hint="America/Bogota"
-        ... )
-        >>> print(f"Resultados en: {work_dir}/output/")
-        
-    Note:
-        - Solo procesa exportaciones de PROYECTO (no iniciativas de Wildlife Insights)
-        - Requiere que los datos tengan identificaciones taxonómicas completas
-        - Los timestamps se convierten automáticamente a ISO 8601 UTC
-        - La validación con Frictionless es opcional pero recomendada
+    """Valida la exportación, registra exclusiones y genera los recursos Camtrap DP 1.0.2.
+
+    Los errores de estructura o de metadatos obligatorios detienen la conversión.
+    Las filas de imágenes se evalúan antes de construir las tablas de salida.
     """
     zip_path = Path(zip_path)
     out_dir = Path(out_dir)
 
+    _check_cancelled(is_cancelled)
     _log(logger, "[INFO] Iniciando procesamiento…")
-    _progress(report_progress, 1, "Leyendo ZIP…")
+    _progress(
+        report_progress,
+        1,
+        "Leyendo el ZIP y localizando las cuatro tablas requeridas del proyecto de Wildlife Insights.",
+    )
 
     if not zip_path.exists():
         raise FileNotFoundError(f"No se encuentra el ZIP: {zip_path}")
 
-    # ========================================================================
-    # EXTRACCIÓN DE DATOS DESDE ZIP
-    # ========================================================================
-    # Cargar los 4 archivos CSV principales de Wildlife Insights:
-    # - projects.csv: Metadatos del proyecto
-    # - cameras.csv: Información de cámaras trampa
-    # - deployments.csv: Despliegues de cámaras en el campo
-    # - images_*.csv: Registros de imágenes y observaciones
+    # Tablas requeridas de Wildlife Insights
     with zipfile.ZipFile(zip_path, "r") as zf:
-        projects   = _load_csv_from_zip(zf, "projects")
-        cameras    = _load_csv_from_zip(zf, "cameras")
-        deploys    = _load_csv_from_zip(zf, "deploy")    # deployments.csv
-        images     = _load_csv_from_zip(zf, "images")
-    
-    # ========================================================================
-    # VALIDACIÓN TEMPRANA: COMPLETITUD DE IDENTIFICACIONES TAXONÓMICAS
-    # ========================================================================
-    # Verificar que no haya registros con "No CV Result" en campos taxonómicos.
-    # Este valor indica que las identificaciones están incompletas en Wildlife Insights.
-    _progress(report_progress, 5, "Validando integridad de datos...")
-    
-    # Encontrar el nombre del archivo images_*.csv en el ZIP
-    images_filename = "images_*.csv"  # valor por defecto
-    try:
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            for info in zf.infolist():
-                base_name = info.filename.lower()
-                if base_name.endswith(".csv") and "images_" in base_name:
-                    images_filename = info.filename
-                    break
-    except Exception:
-        pass
-    
-    # Verificar "No CV Result" en multiple campos del archivo images
-    no_cv_issues = []
-    if not images.empty:
-        # Campos a verificar para "No CV Result"
-        fields_to_check = ["common_name", "genus", "species", "family", "order"]
-        
-        for field in fields_to_check:
-            if field in images.columns:
-                # Buscar registros con "No CV Result" (case-insensitive)
-                mask = images[field].astype(str).str.lower().str.strip() == "no cv result"
-                if mask.any():
-                    problematic_rows = images[mask]
-                    for _, row in problematic_rows.iterrows():
-                        filename_value = row.get("filename", "N/A")
-                        no_cv_issues.append({
-                            "field": field,
-                            "filename": filename_value,
-                            "row_index": row.name + 1  # +1 para mostrar número de fila (1-indexed)
-                        })
-    
-    # Si hay problemas, detener el procesamiento y mostrar error detallado
-    if no_cv_issues:
-        # Agrupar por campo para mejor legibilidad
-        issues_by_field = {}
-        for issue in no_cv_issues:
-            field = issue["field"]
-            if field not in issues_by_field:
-                issues_by_field[field] = []
-            issues_by_field[field].append(issue)
-        
-        # Construir mensaje de error detallado (más conciso)
-        error_message = f"⚠️ VALIDACIÓN DE TAXONOMÍA FALLIDA\n\n"
-        error_message += f"Se encontraron {len(no_cv_issues)} registros con valor 'No CV Result' en '{images_filename}'.\n\n"
-        error_message += "CAUSA:\n"
-        error_message += "Este valor indica que las identificaciones taxonómicas están incompletas en Wildlife Insights.\n\n"
-        error_message += "REGISTROS AFECTADOS:\n"
-        error_message += "=" * 50 + "\n"
-        
-        for field, field_issues in issues_by_field.items():
-            error_message += f"\nCampo '{field}' ({len(field_issues)} registros):\n"
-            for i, issue in enumerate(field_issues[:8]):  # Mostrar máximo 8 por campo
-                error_message += f"  • Fila {issue['row_index']}: {issue['filename']}\n"
-            if len(field_issues) > 8:
-                error_message += f"  ... y {len(field_issues) - 8} más\n"
-        
-        error_message += "\n" + "=" * 50
-        error_message += f"\nTOTAL: {len(no_cv_issues)} registros requieren identificación\n"
-        error_message += "\nACCIÓN REQUERIDA:\n"
-        error_message += "1. Ingresar a Wildlife Insights y completar las identificaciones taxonómicas\n"
-        error_message += "2. Asegurarse de que todos los campos (common_name, genus, species, etc.) estén completos\n"
-        error_message += "3. Exportar nuevamente el proyecto\n"
-        error_message += "4. Reintentar el procesamiento con el archivo actualizado"
-        
-        # Log resumido para evitar duplicación
-        _log(logger, f"[ERROR] Validación de taxonomía fallida: {len(no_cv_issues)} registros con 'No CV Result'")
-        raise RuntimeError(error_message)
+        projects = _load_csv_from_zip(zf, "projects")
+        cameras = _load_csv_from_zip(zf, "cameras")
+        deploys = _load_csv_from_zip(zf, "deployments")
+        images = _load_csv_from_zip(zf, "images")
 
-    # ========================================================================
-    # NORMALIZACIÓN DE DATOS
-    # ========================================================================
-    # Preparar datos para conversión a formato Camtrap-DP
-    _progress(report_progress, 8, "Normalizando timestamps y campos…")
+    _check_cancelled(is_cancelled)
 
-    # ------------------------------------------------------------------------
-    # 1. Zona horaria por deployment
-    # ------------------------------------------------------------------------
-    # Asegurar que cada deployment tenga una zona horaria definida
+    projects_filename = projects.attrs.get("source_name", "projects.csv")
+    images_filename = images.attrs.get("source_name", "images_*.csv")
+    original_image_records = len(images)
+    project_metadata = _validate_project_metadata(
+        projects,
+        projects_filename,
+        logger=logger,
+    )
+
+    _log(
+        logger,
+        "[INFO] Resumen de entrada: "
+        f"proyecto '{project_metadata['project_name']}' "
+        f"(ID {project_metadata['project_id']}) · "
+        f"{_format_count(len(images))} registros disponibles · {_format_count(len(deploys))} despliegues · "
+        f"{_format_count(len(cameras))} cámaras · archivo '{images_filename}'.",
+    )
+
+    projects = projects.iloc[[0]].reset_index(drop=True)
+
+    # Control de calidad de los registros de imágenes
+    _progress(
+        report_progress,
+        5,
+        "Verificando la estructura de entrada y que las identificaciones taxonómicas estén completas.",
+    )
+    _check_cancelled(is_cancelled)
+
+    images, excluded_records = _apply_image_record_quality_policy(
+        images,
+        images_filename,
+        logger=logger,
+    )
+    if excluded_records:
+        _log(
+            logger,
+            f"[INFO] Registros utilizados después del control de calidad: {_format_count(len(images))}. "
+            f"Registros excluidos: {_format_count(excluded_records)}.",
+        )
+
+    # Normalización de datos
+    _progress(
+        report_progress,
+        8,
+        "Normalizando fechas, zonas horarias y campos para conservar valores consistentes en Camtrap-DP.",
+    )
+
+    # Zona horaria de cada despliegue
     if "timezone" not in deploys.columns:
         deploys["timezone"] = timezone_hint
 
-    # ------------------------------------------------------------------------
-    # 2. Conversión de timestamps de deployment a ISO UTC
-    # ------------------------------------------------------------------------
-    # Normalizar fechas de inicio/fin de despliegues a formato estándar ISO 8601 UTC
+    # Fechas de despliegue en UTC
     deploys["deploymentStart"] = [
         to_iso_utc(a, tz_hint=b) for a, b in zip(deploys.get("start_date", ""), deploys["timezone"])
     ]
@@ -1181,39 +1247,50 @@ def process_zip(
         to_iso_utc(a, tz_hint=b) for a, b in zip(deploys.get("end_date", ""), deploys["timezone"])
     ]
 
-    # ------------------------------------------------------------------------
-    # 3. Timestamps ISO por imagen según zona horaria del deployment
-    # ------------------------------------------------------------------------
+    # Fechas de imagen según su despliegue
     # Crear mapeo deployment_id → timezone para procesar imágenes
     dep_tz = {}
     if "deployment_id" in deploys.columns:
         dep_tz = deploys.set_index("deployment_id")["timezone"].to_dict()
     
-    # Convertir timestamp de cada imagen usando la zona horaria de su deployment
     images["timestamp_iso"] = images.apply(
         lambda r: to_iso_utc(r.get("timestamp"),
                              tz_hint=dep_tz.get(r.get("deployment_id"), timezone_hint)),
         axis=1
     )
 
-    # ------------------------------------------------------------------------
-    # 4. Normalización de nombres científicos
-    # ------------------------------------------------------------------------
-    # Formatear genus (capitalizado) y species (minúsculas)
+    valid_deployment_ids = set(deploys.get("deployment_id", pd.Series(dtype=object)).astype(str))
+    images, excluded_records = _apply_normalized_record_quality_policy(
+        images,
+        images_filename,
+        original_total=original_image_records,
+        already_excluded=excluded_records,
+        valid_deployments=valid_deployment_ids,
+        logger=logger,
+    )
+    if excluded_records:
+        _log(
+            logger,
+            f"[INFO] Control de calidad consolidado: {_format_count(len(images))} registros utilizados "
+            f"y {_format_count(excluded_records)} excluidos de {_format_count(original_image_records)} disponibles.",
+        )
+
+    # Normalización de nombres científicos
     if "genus" in images.columns:
         images["genus"] = images["genus"].fillna("").str.strip().str.capitalize()
     if "species" in images.columns:
         images["species"] = images["species"].fillna("").str.strip().str.lower()
     
-    # Construir nombre científico completo: "Genus species"
     images["scientific_name_norm"] = (
         images.get("genus", "").fillna("") + " " + images.get("species", "").fillna("")
     ).str.strip()
 
-    # ========================================================================
-    # CONSTRUCCIÓN DE DEPLOYMENTS.CSV
-    # ========================================================================
-    _progress(report_progress, 20, "Construyendo deployments.csv…")
+    # Construcción de deployments.csv
+    _progress(
+        report_progress,
+        20,
+        "Construyendo deployments.csv con ubicaciones, cámaras y periodos de funcionamiento de cada despliegue.",
+    )
 
     dep_out = pd.DataFrame()
     dep_out["deploymentID"] = deploys.get("deployment_id", pd.Series(dtype=object))
@@ -1253,19 +1330,9 @@ def process_zip(
         cam_model = cam_model.replace({"-": ""}, regex=False)
         include_if_any(dep_out, "cameraModel", cam_model)
 
-    # Mapeo de cameraHeight desde sensor_height y height_other (Wildlife Insights → Camtrap-DP)
+    # Convierte la altura de Wildlife Insights de centímetros a metros.
     def _map_camera_height(row):
-        """
-        Mapea sensor_height (categorías) a valores numéricos en centímetros para cameraHeight.
-        Si sensor_height es "Other", intenta extraer valor numérico de height_other.
-        
-        Mapeo (entrada → salida en cm):
-        - "Chest height" → 100 cm
-        - "Knee height" → 50 cm
-        - "Other" → extraer número de height_other (ej: "120 cm" → 120)
-        - "Unknown" → vacío (pd.NA)
-        - Vacío/NaN → vacío (pd.NA)
-        """
+        """Convierte las categorías de altura y las alturas libres a centímetros."""
         sensor_height = row.get("sensor_height")
         height_other = row.get("height_other")
         
@@ -1273,7 +1340,6 @@ def process_zip(
         if pd.isna(sensor_height):
             return pd.NA
         
-        # Normalizar el valor de entrada (eliminar espacios y convertir a minúsculas)
         val_normalized = str(sensor_height).strip().lower()
         
         # Mapeo de categorías a valores en centímetros
@@ -1290,7 +1356,6 @@ def process_zip(
             if not height_other_str:
                 return pd.NA
             
-            # Buscar primer número en el texto usando regex
             import re
             match = re.search(r'\d+', height_other_str)
             if match:
@@ -1311,9 +1376,7 @@ def process_zip(
         camera_heights = deploys.apply(_map_camera_height, axis=1)
         include_if_any(dep_out, "cameraHeight", camera_heights)
 
-    # ========================================================================
-    # MAPEO DE CAMPOS ADICIONALES (DESPLIEGUES)
-    # ========================================================================
+    # Campos opcionales de despliegue
     
     # Recorded By → setupBy
     include_if_any(dep_out, "setupBy", deploys.get("recorded_by"))
@@ -1323,34 +1386,8 @@ def process_zip(
         camera_delay = pd.to_numeric(deploys["quiet_period"], errors="coerce")
         include_if_any(dep_out, "cameraDelay", camera_delay)
     
-    # sensor_orientation → cameraTilt (con transformación)
-    def _map_camera_tilt(val):
-        """
-        Mapea sensor_orientation a cameraTilt:
-        - "Parallel" → 0
-        - "Pointed Downward" → -10
-        - Otros valores → tal cual (convertir a numérico si es posible)
-        """
-        if pd.isna(val):
-            return pd.NA
-        
-        val_normalized = str(val).strip()
-        
-        if val_normalized == "Parallel":
-            return 0
-        elif val_normalized == "Pointed Downward":
-            return -10
-        else:
-            # Intentar convertir a numérico
-            try:
-                return float(val_normalized)
-            except (ValueError, TypeError):
-                # Si no es numérico, retornar tal cual
-                return val_normalized
-    
     if "sensor_orientation" in deploys.columns:
-        camera_tilts = deploys["sensor_orientation"].apply(_map_camera_tilt)
-        include_if_any(dep_out, "cameraTilt", camera_tilts)
+        include_if_any(dep_out, "cameraTilt", _normalize_camera_tilts(deploys, logger))
     
     # detection_distance → detectionDistance
     if "detection_distance" in deploys.columns:
@@ -1359,35 +1396,17 @@ def process_zip(
     
     # camera_functioning → timestampIssues
     def _map_timestamp_issues(val):
-        """
-        Mapea camera_functioning a timestampIssues (booleano).
-        
-        NOTA IMPORTANTE:
-        - timestampIssues (Camtrap-DP) indica problemas ESPECÍFICOS de timestamp
-          (zona horaria desconocida, cambio am/pm, reloj mal configurado)
-        - camera_functioning (Wildlife Insights) indica el ESTADO GENERAL de la cámara
-        
-        Estrategia conservadora:
-        - "Camera Functioning" → False (asumimos timestamps OK)
-        - Valores vacíos/desconocidos → False (por defecto, asumimos OK)
-        - SOLO marcamos True si hay indicadores explícitos de problemas de timestamp
-        
-        ADVERTENCIA:
-        Este mapeo es una APROXIMACIÓN. Wildlife Insights no tiene un campo 
-        específico para problemas de timestamp. Recomendamos revisar manualmente
-        los timestamps si hay dudas sobre su confiabilidad.
-        """
+        """Marca únicamente los problemas explícitos de fecha u hora de la cámara."""
         if pd.isna(val):
             return False  # Por defecto: asumir timestamps OK
         
         val_normalized = str(val).strip().lower()
         
-        # Valores que indican funcionamiento normal
+        # Valores que indican funcionamiento normal.
         if val_normalized in ["functioning", "camera functioning", "ok", ""]:
             return False
         
-        # SOLO marcar como True si hay indicadores EXPLÍCITOS de problemas de timestamp
-        # (puedes agregar más casos según tu experiencia con Wildlife Insights)
+        # Solo se marca True ante indicadores explícitos de problemas temporales.
         timestamp_problem_indicators = [
             "timestamp",
             "clock",
@@ -1414,22 +1433,7 @@ def process_zip(
     
     # bait_type → baitUse
     def _map_bait_use(val) -> bool:
-        """
-        Mapea bait_type a baitUse (campo booleano en Camtrap-DP).
-        
-        IMPORTANTE:
-        - baitUse es un campo BOOLEAN (true/false), NO un string
-        - true: si se usó cebo (cualquier tipo)
-        - false: si NO se usó cebo
-        - La información sobre el TIPO de cebo va en deploymentTags/deploymentComments
-        
-        Wildlife Insights usa:
-        - "None" (string) para indicar ausencia de cebo → false
-        - Cualquier otro valor (ej: "Scent", "Food", "Visual") → true
-        
-        Retorna:
-            bool: True si se usó cebo, False si no
-        """
+        """Indica si el registro de despliegue declara algún tipo de cebo."""
         # Valores nulos o vacíos → False (no se usó cebo)
         if pd.isna(val):
             return False
@@ -1440,12 +1444,7 @@ def process_zip(
         if val_normalized == "" or val_normalized.lower() in ["none", "no", "no bait", "n/a", "na"]:
             return False
         
-        # Cualquier otro valor (incluso texto desconocido) → True (se usó algún tipo de cebo)
-        # Ejemplos que retornan True:
-        # - "Scent", "Food", "Visual", "Acoustic"
-        # - "Peanut butter" (cebo específico)
-        # - "Yes" (confirmación genérica)
-        # - Cualquier texto que no sea "None"/"No"
+        # Cualquier otro valor indica que se utilizó algún tipo de cebo.
         return True
     
     if "bait_type" in deploys.columns:
@@ -1454,25 +1453,7 @@ def process_zip(
     
     # feature_type → featureType
     def _map_feature_type(val):
-        """
-        Mapea feature_type a featureType con validación estricta del vocabulario Camtrap-DP.
-        
-        Vocabulario válido:
-        - roadPaved, roadDirt, trailHiking, trailGame
-        - roadUnderpass, roadOverpass, roadBridge, culvert
-        - burrow, nestSite, carcass, waterSource, fruitingTree
-        
-        Wildlife Insights puede usar variaciones que se normalizan automáticamente:
-        - "Burrow" → "burrow"
-        - "Road - Paved" → "roadPaved"
-        - "Trail" → "trailHiking"
-        - "Water" → "waterSource"
-        
-        Retorna pd.NA para:
-        - Valores vacíos
-        - "None", "N/A", "NA"
-        - Valores no reconocidos (evita errores de validación)
-        """
+        """Normaliza el tipo de sitio al vocabulario controlado de Camtrap DP."""
         # Manejar valores vacíos o NaN
         if pd.isna(val):
             return pd.NA
@@ -1582,14 +1563,7 @@ def process_zip(
     # bait_type + bait_description → deploymentTags (concatenados)
     if "bait_type" in deploys.columns or "bait_description" in deploys.columns:
         def _create_deployment_tags(row):
-            """
-            Concatena bait_type y bait_description separados por coma.
-            
-            Excluye valores que indican ausencia de información:
-            - "None", "none", "N/A", "NA"
-            - Strings vacíos
-            - NaN/null
-            """
+            """Combina el tipo y la descripción del cebo como etiquetas de despliegue."""
             bait_type = row.get("bait_type", "")
             bait_desc = row.get("bait_description", "")
             
@@ -1617,20 +1591,7 @@ def process_zip(
     # camera_functioning → deploymentComments
     if "camera_functioning" in deploys.columns:
         def _create_deployment_comments(val):
-            """
-            Mapea camera_functioning a deploymentComments.
-            
-            Camtrap-DP: deploymentComments es un campo opcional (string) para comentarios
-            sobre el deployment.
-            
-            Wildlife Insights: camera_functioning contiene el estado de la cámara
-            (ej: "Camera Functioning", "Vandalized", "Battery Dead", etc.)
-            
-            Estrategia:
-            - Solo valores vacíos o NaN → pd.NA
-            - Todos los demás valores (incluyendo "Camera Functioning") se conservan
-              tal cual, ya que representan comentarios válidos sobre el deployment
-            """
+            """Conserva los comentarios sobre funcionamiento de la cámara."""
             if pd.isna(val):
                 return pd.NA
             
@@ -1656,7 +1617,7 @@ def process_zip(
             if col == "deploymentStart":
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN DESPLIEGUES\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} despliegues sin fecha de inicio (deploymentStart).\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} despliegues sin fecha de inicio (deploymentStart).\n\n"
                     f"CAUSA PROBABLE:\n"
                     f"• El campo 'start_date' en deployments.csv contiene valores vacíos o fechas inválidas\n"
                     f"• Formato de fecha incorrecto en Wildlife Insights\n\n"
@@ -1669,7 +1630,7 @@ def process_zip(
             elif col == "deploymentEnd":
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN DESPLIEGUES\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} despliegues sin fecha de fin (deploymentEnd).\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} despliegues sin fecha de fin (deploymentEnd).\n\n"
                     f"CAUSA PROBABLE:\n"
                     f"• El campo 'end_date' en deployments.csv contiene valores vacíos o fechas inválidas\n"
                     f"• Despliegues aún activos en Wildlife Insights\n\n"
@@ -1683,7 +1644,7 @@ def process_zip(
                 coord_type = "latitud" if col == "latitude" else "longitud"
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN COORDENADAS\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} despliegues sin {coord_type} válida.\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} despliegues sin {coord_type} válida.\n\n"
                     f"CAUSA PROBABLE:\n"
                     f"• El campo '{col}' en deployments.csv contiene valores vacíos\n"
                     f"• Coordenadas fuera del rango válido ({'-90 a 90' if col == 'latitude' else '-180 a 180'} grados)\n\n"
@@ -1696,7 +1657,7 @@ def process_zip(
             else:  # deploymentID
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN IDENTIFICADORES\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} despliegues sin identificador (deploymentID).\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} despliegues sin identificador (deploymentID).\n\n"
                     f"CAUSA PROBABLE:\n"
                     f"• El campo 'deployment_id' en deployments.csv contiene valores vacíos\n\n"
                     f"ACCIÓN REQUERIDA:\n"
@@ -1707,8 +1668,12 @@ def process_zip(
             
             raise RuntimeError(error_detail)
 
-    # ===================== MEDIA =====================
-    _progress(report_progress, 40, "Construyendo media.csv…")
+    # Tabla de medios
+    _progress(
+        report_progress,
+        40,
+        "Construyendo media.csv con la referencia, fecha de captura y vínculo de cada archivo multimedia.",
+    )
 
     sort_cols = [c for c in ["image_id", "timestamp_iso", "filename", "deployment_id"] if c in images.columns]
     img_sorted = images.sort_values(sort_cols).copy() if sort_cols else images.copy()
@@ -1747,20 +1712,7 @@ def process_zip(
     # individual_animal_notes → mediaComments
     if "individual_animal_notes" in img_sorted.columns:
         def _create_media_comments(val):
-            """
-            Mapea individual_animal_notes a mediaComments.
-            
-            Camtrap-DP: mediaComments es un campo opcional (string) para comentarios
-            sobre el archivo multimedia.
-            
-            Wildlife Insights: individual_animal_notes contiene notas sobre el individuo
-            animal observado en la imagen/video.
-            
-            Estrategia:
-            - Solo valores vacíos o NaN → pd.NA
-            - Todos los demás valores se conservan tal cual, ya que son comentarios
-              válidos sobre el medio
-            """
+            """Transfiere las notas del registro de origen a los comentarios del archivo."""
             if pd.isna(val):
                 return pd.NA
             
@@ -1795,7 +1747,7 @@ def process_zip(
             if col == "timestamp":
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN ARCHIVOS MULTIMEDIA\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} registros sin marca de tiempo (timestamp).\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} registros sin marca de tiempo (timestamp).\n\n"
                     f"CAUSA PROBABLE:\n"
                     f"• El campo 'timestamp' en images_*.csv contiene valores vacíos o fechas inválidas\n"
                     f"• Metadatos EXIF de las imágenes incompletos o corruptos\n"
@@ -1809,7 +1761,7 @@ def process_zip(
             elif col == "deploymentID":
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN ARCHIVOS MULTIMEDIA\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} registros sin identificador de despliegue.\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} registros sin identificador de despliegue.\n\n"
                     f"CAUSA PROBABLE:\n"
                     f"• El campo 'deployment_id' en images_*.csv contiene valores vacíos\n"
                     f"• Imágenes no asociadas a ningún despliegue en Wildlife Insights\n\n"
@@ -1821,7 +1773,7 @@ def process_zip(
             elif col == "filePath":
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN ARCHIVOS MULTIMEDIA\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} registros sin ruta de archivo.\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} registros sin ruta de archivo.\n\n"
                     f"CAUSA PROBABLE:\n"
                     f"• El campo 'location' en images_*.csv contiene valores vacíos\n"
                     f"• URLs de almacenamiento no generadas en Wildlife Insights\n\n"
@@ -1833,7 +1785,7 @@ def process_zip(
             else:
                 error_detail = (
                     f"⚠️ DATOS INCOMPLETOS EN ARCHIVOS MULTIMEDIA\n\n"
-                    f"Se detectaron {num_missing} de {total_rows} registros con el campo '{col}' vacío o inválido.\n\n"
+                    f"Se detectaron {_format_count(num_missing)} de {_format_count(total_rows)} registros con el campo '{col}' vacío o inválido.\n\n"
                     f"ACCIÓN REQUERIDA:\n"
                     f"1. Revisar el archivo images_*.csv en Wildlife Insights\n"
                     f"2. Completar los datos faltantes\n"
@@ -1843,10 +1795,14 @@ def process_zip(
             raise RuntimeError(error_detail)
     if not med_out["mediaID"].is_unique:
         dups = med_out.loc[med_out["mediaID"].duplicated(), "mediaID"].unique()[:10]
-        raise RuntimeError(f"MEDIA: mediaID duplicados: {list(dups)}")
+        raise RuntimeError(f"Archivos multimedia con mediaID duplicados: {list(dups)}")
 
-    # ===================== OBSERVATIONS =====================
-    _progress(report_progress, 70, "Construyendo observations.csv…")
+    # Tabla de observaciones
+    _progress(
+        report_progress,
+        70,
+        "Construyendo observations.csv con las identificaciones taxonómicas y atributos de cada observación.",
+    )
 
     dep_tz_map = dep_tz  # ya calculado arriba
     img_for_obs = img_sorted.copy()
@@ -1879,16 +1835,14 @@ def process_zip(
 
     obs_out["observationLevel"] = "media"
     
-    # Nueva lógica para observationType y scientificName
+    # Tipo de observación y nombre científico
     classification_results = img_for_obs.apply(classify_observation_and_scientific_name, axis=1, result_type="expand")
     obs_out["observationType"] = classification_results[0]
     obs_out["scientificName"] = classification_results[1]
 
     include_if_any(obs_out, "vernacularName", img_for_obs.get("common_name"))
     
-    # ========================================================================
-    # MAPEO DE CAMPOS ADICIONALES (OBSERVACIONES)
-    # ========================================================================
+    # Campos opcionales de observaciones
     
     # number_of_objects → count
     if "number_of_objects" in img_for_obs.columns:
@@ -1898,8 +1852,26 @@ def process_zip(
     # age → lifeStage
     include_if_any(obs_out, "lifeStage", img_for_obs.get("age"))
     
-    # sex → sex
-    include_if_any(obs_out, "sex", img_for_obs.get("sex"))
+    # sex → sex. Wildlife Insights puede usar "unknown", pero Camtrap DP
+    # define este campo como opcional y restringe sus valores a female/male.
+    if "sex" in img_for_obs.columns:
+        raw_sex = img_for_obs["sex"]
+        normalized_sex = raw_sex.map(_normalize_camtrap_sex)
+        unsupported_sex = (
+            raw_sex.notna()
+            & raw_sex.astype(str).str.strip().ne("")
+            & normalized_sex.isna()
+        )
+        if unsupported_sex.any():
+            values = sorted(raw_sex.loc[unsupported_sex].astype(str).str.strip().unique())
+            _log(
+                logger,
+                "[INFO] observations.sex: "
+                f"{int(unsupported_sex.sum())} valor(es) no determinados "
+                f"({', '.join(values)}) se representaron como vacíos para cumplir "
+                "el vocabulario de Camtrap DP.",
+            )
+        include_if_any(obs_out, "sex", normalized_sex)
     
     # behavior → behavior
     include_if_any(obs_out, "behavior", img_for_obs.get("behavior"))
@@ -1913,40 +1885,19 @@ def process_zip(
     # cv_confidence → classificationProbability (transformar porcentaje a 0-1)
     if "cv_confidence" in img_for_obs.columns:
         def _map_classification_probability(val):
-            """
-            Mapea cv_confidence a classificationProbability.
-            
-            Transforma valores de confianza del modelo CV (Computer Vision) a probabilidad
-            entre 0 y 1 según el estándar Camtrap-DP.
-            
-            Wildlife Insights puede proporcionar cv_confidence en diferentes formatos:
-            - Porcentajes: "85.5" → 0.855 (valores > 1.0)
-            - Decimales: "0.855" → 0.855 (valores 0.0-1.0)
-            - Valores vacíos → pd.NA
-            
-            Casos especiales:
-            - Valores negativos → pd.NA (confianza no puede ser negativa)
-            - Valores > 100 → pd.NA (porcentaje inválido)
-            - Exactamente 1.0 → 1.0 (100% de confianza, no 1%)
-            
-            Retorna:
-                float entre 0.0 y 1.0, o pd.NA si el valor es inválido
-            """
+            """Convierte la confianza a una probabilidad entre 0 y 1."""
             if pd.isna(val):
                 return pd.NA
             
             try:
-                # Convertir a string y limpiar espacios
                 val_str = str(val).strip()
                 
                 # Manejar strings vacíos
                 if val_str == "" or val_str.lower() in ["nan", "none", "null"]:
                     return pd.NA
                 
-                # Convertir a float
                 val_float = float(val_str)
                 
-                # Validar que no sea negativo
                 if val_float < 0.0:
                     return pd.NA
                 
@@ -1974,19 +1925,7 @@ def process_zip(
     # individual_animal_notes → observationComments
     if "individual_animal_notes" in img_for_obs.columns:
         def _create_observation_comments(val):
-            """
-            Mapea individual_animal_notes a observationComments.
-            
-            Camtrap-DP: observationComments es un campo opcional (string) para comentarios
-            sobre la observación.
-            
-            Wildlife Insights: individual_animal_notes contiene notas sobre el individuo
-            animal observado.
-            
-            Estrategia:
-            - Solo valores vacíos o NaN → pd.NA
-            - Todos los demás valores se conservan tal cual
-            """
+            """Transfiere las notas del registro de origen a los comentarios de la observación."""
             if pd.isna(val):
                 return pd.NA
             
@@ -2003,23 +1942,7 @@ def process_zip(
     # bounding_boxes → bboxX, bboxY, bboxWidth, bboxHeight
     if "bounding_boxes" in img_for_obs.columns:
         def _parse_bounding_boxes(val):
-            """
-            Parsea bounding_boxes de Wildlife Insights a coordenadas Camtrap-DP.
-            
-            Formato Wildlife Insights:
-            '{"{\"detectionBox\":[x_min,y_min,x_max,y_max]}"}'
-            
-            Ejemplo:
-            '{"{\"detectionBox\":[0.8617,0.7005,0.9490,0.8180]}"}'
-            
-            Formato Camtrap-DP:
-            - bboxX: x_min (esquina superior izquierda, normalizado 0-1)
-            - bboxY: y_min (esquina superior izquierda, normalizado 0-1)
-            - bboxWidth: x_max - x_min (ancho normalizado 0-1)
-            - bboxHeight: y_max - y_min (alto normalizado 0-1)
-            
-            Retorna: (bboxX, bboxY, bboxWidth, bboxHeight) o (pd.NA, pd.NA, pd.NA, pd.NA)
-            """
+            """Convierte los límites de la detección a posición y dimensiones normalizadas."""
             if pd.isna(val):
                 return pd.NA, pd.NA, pd.NA, pd.NA
             
@@ -2072,13 +1995,21 @@ def process_zip(
     # Requeridos
     for col in ["observationID", "deploymentID", "eventStart", "eventEnd", "observationLevel", "observationType"]:
         if obs_out[col].isna().sum() > 0:
-            raise RuntimeError(f"OBSERVATIONS: el campo requerido '{col}' tiene vacíos.")
+            raise RuntimeError(f"Observaciones: el campo requerido '{col}' tiene valores vacíos.")
 
-    # ===================== Escritura + datapackage =====================
-    _progress(report_progress, 85, "Escribiendo archivos (CSV y datapackage.json)…")
+    # Escritura de CSV y descriptor
+    _progress(
+        report_progress,
+        85,
+        "Guardando las tres tablas y preparando el descriptor datapackage.json con sus metadatos.",
+    )
+    _check_cancelled(is_cancelled)
 
     work_dir = _ensure_work_dir(zip_path, out_dir, overwrite=overwrite)
+    if _work_dir_state is not None:
+        _work_dir_state["path"] = work_dir
     output_dir = work_dir / "output"
+    _check_cancelled(is_cancelled)
 
     # Alinear a schemas locales si existen
     schema_dir = _schemas_dir()
@@ -2104,6 +2035,7 @@ def process_zip(
     dep_out.to_csv(dep_path, index=False, encoding="utf-8")
     med_out.to_csv(med_path, index=False, encoding="utf-8")
     obs_out.to_csv(obs_path, index=False, encoding="utf-8")
+    _check_cancelled(is_cancelled)
     _log(logger, f"[INFO] Escrito: {dep_path}")
     _log(logger, f"[INFO] Escrito: {med_path}")
     _log(logger, f"[INFO] Escrito: {obs_path}")
@@ -2118,56 +2050,74 @@ def process_zip(
         timezone_hint=timezone_hint,
         schema_paths=schema_paths,
     )
+    coverage_valid, coverage_errors = validate_coverage_metadata(dp_obj)
+    if not coverage_valid:
+        raise RuntimeError(
+            "Metadatos de cobertura inválidos: " + "; ".join(coverage_errors)
+        )
+    _log(logger, "[INFO] Coberturas espacial, temporal y taxonómica verificadas.")
+
     dp_path = output_dir / "datapackage.json"
     with open(dp_path, "w", encoding="utf-8") as f:
         json.dump(dp_obj, f, ensure_ascii=False, indent=2)
+    _check_cancelled(is_cancelled)
     _log(logger, f"[INFO] Escrito: {dp_path}")
 
-    # ===================== Validación (opcional) — Frictionless 5.x =====================
+    # Validación estructural con Frictionless
     if validate:
         try:
-            import frictionless as fr  # v5.18.1
-            _progress(report_progress, 92, "Validando con Frictionless…")
+            _progress(
+                report_progress,
+                92,
+                "Validando con Frictionless la estructura, los tipos de datos y las restricciones del paquete completo.",
+            )
+            _check_cancelled(is_cancelled)
 
-            # Opción A (sencilla): detecta automáticamente que es un Package por el datapackage.json
-            report = fr.validate(str(dp_path))
-
-            # # Opción B (equivalente):
-            # pkg = fr.Package(str(dp_path))
-            # report = pkg.validate()
+            report = _validate_descriptor(dp_obj, dp_path.parent)
 
             if report.valid:
                 _log(logger, "[INFO] Datapackage válido (Frictionless).")
             else:
-                # Construir un resumen legible de los errores
-                msgs = []
-                for task in getattr(report, "tasks", []):
-                    res_name = getattr(task.resource, "name", getattr(task.resource, "path", "resource"))
-                    for err in getattr(task, "errors", []):
-                        etype = getattr(err, "type", "error")
-                        note  = getattr(err, "note", "")
-                        fld   = getattr(err, "fieldName", None)
-                        rowp  = getattr(err, "rowPosition", None)
-                        where = []
-                        if fld:  where.append(f"field={fld}")
-                        if rowp: where.append(f"row={rowp}")
-                        where_s = f" ({', '.join(where)})" if where else ""
-                        msgs.append(f"{res_name}: {etype}{where_s} — {note}")
+                # Construir un resumen legible compatible con las distintas
+                # representaciones de ReportTask usadas por Frictionless 5.x.
+                msgs = _frictionless_report_messages(report)
                 if not msgs:
                     msgs = [str(report)]
-                _log(logger, "[WARN] Validación con Frictionless reporta issues: " + "; ".join(msgs[:10]))
+                raise RuntimeError(
+                    "La validación estructural con Frictionless encontró inconsistencias: "
+                    + "; ".join(msgs[:10])
+                )
 
+        except ProcessingCancelled:
+            raise
         except Exception as ex:
-            _log(logger, f"[WARN] Validación saltada: {ex!r}")
+            if isinstance(ex, RuntimeError) and str(ex).startswith(
+                "La validación estructural con Frictionless"
+            ):
+                raise
+            raise RuntimeError(
+                "No fue posible completar la validación estructural obligatoria con "
+                f"Frictionless. Categoría técnica: {type(ex).__name__}."
+            ) from ex
 
 
     # ZIP final (opcional)
     if make_zip:
-        _progress(report_progress, 95, "Creando ZIP final…")
+        _progress(
+            report_progress,
+            95,
+            "Creando el ZIP final con las tablas y el descriptor, listo para revisión y entrega al SiB Colombia.",
+        )
+        _check_cancelled(is_cancelled)
         zip_final = _make_result_zip(work_dir, overwrite=overwrite)
         _log(logger, f"[INFO] ZIP final: {zip_final}")
 
-    _progress(report_progress, 100, "Proceso completado.")
+    _progress(
+        report_progress,
+        100,
+        "Conversión completada: el paquete fue validado y sus archivos están listos para revisión.",
+    )
+    _check_cancelled(is_cancelled)
 
     # Verificación final de artefactos
     missing = [p.name for p in [dep_path, med_path, obs_path, dp_path] if (not p.exists()) or p.stat().st_size == 0]
@@ -2176,3 +2126,36 @@ def process_zip(
 
     _log(logger, "[OK] Proceso completado.")
     return str(work_dir)
+
+
+def process_zip(
+    zip_path: Path,
+    out_dir: Path,
+    logger=print,
+    report_progress=_progress,
+    validate: bool = True,
+    make_zip: bool = True,
+    overwrite: bool = False,
+    timezone_hint: str = "America/Bogota",
+    is_cancelled: Callable[[], bool] | None = None,
+):
+    """Convierte un ZIP de Wildlife Insights y elimina toda salida parcial si falla."""
+    work_dir_state: dict[str, Path] = {}
+    try:
+        return _process_zip_impl(
+            zip_path=zip_path,
+            out_dir=out_dir,
+            logger=logger,
+            report_progress=report_progress,
+            validate=validate,
+            make_zip=make_zip,
+            overwrite=overwrite,
+            timezone_hint=timezone_hint,
+            is_cancelled=is_cancelled,
+            _work_dir_state=work_dir_state,
+        )
+    except Exception:
+        work_dir = work_dir_state.get("path")
+        if work_dir is not None and work_dir.exists():
+            shutil.rmtree(work_dir)
+        raise

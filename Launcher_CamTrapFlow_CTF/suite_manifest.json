@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "suite": {
+    "name": "CamTrapFlow",
+    "version": "1.1.0",
+    "distribution": "single-executable"
+  },
+  "launcher": {
+    "id": "camtrapflow",
+    "name": "CamTrapFlow",
+    "version": "1.1.0",
+    "source": "Launcher_CamTrapFlow_CTF/dist/CamTrapFlow.exe",
+    "target": "CamTrapFlow.exe",
+    "checksum_file": "CamTrapFlow.exe.sha256.txt"
+  },
+  "modules": [
+    {
+      "id": "img2wi",
+      "name": "Img2WI",
+      "module_number": 1,
+      "version": "1.1.0",
+      "source": "Modulo1_Img2WI/dist/Img2WI.exe",
+      "target": "Img2WI.exe",
+      "bytes": 51155116,
+      "sha256": "BD18CADAD60916D22F371CC5858EAC4DB3160F51511CBEF2B3E91146CF9110DD"
+    },
+    {
+      "id": "wi2camtrapdp",
+      "name": "WI2CamtrapDP",
+      "module_number": 2,
+      "version": "1.1.0",
+      "source": "Modulo2_WI2CamtrapDP/dist/WI2CamtrapDP.exe",
+      "target": "WI2CamtrapDP.exe",
+      "bytes": 73072666,
+      "sha256": "2134F5E84EA8B059AAB5A725999EA33C4DF68838B9CB987039FBD3BC7644619D"
+    },
+    {
+      "id": "wisualization",
+      "name": "WIsualization",
+      "module_number": 3,
+      "version": "1.1.0",
+      "source": "Modulo3_WIsualization/dist/WIsualization.exe",
+      "target": "WIsualization.exe",
+      "bytes": 107201840,
+      "sha256": "F080B16C0C1C10A8C2F2F3E1E191E942F740E6482AE11E83648F2B6DFE8130AF"
+    }
+  ],
+  "legal_files": [
+    {
+      "source": "LICENSE",
+      "target": "LICENSE.txt"
+    },
+    {
+      "source": "THIRD_PARTY_NOTICES.txt",
+      "target": "THIRD_PARTY_NOTICES.txt"
+    },
+    {
+      "source": "CITATION.cff",
+      "target": "CITATION.cff"
+    },
+    {
+      "source": "COPYRIGHT",
+      "target": "COPYRIGHT.txt"
+    },
+    {
+      "source": "LICENSE-MIT-HISTORICA.txt",
+      "target": "LICENSE-MIT-HISTORICA.txt"
+    },
+    {
+      "source": "Modulo2_WI2CamtrapDP/camtrapdp/schemas/LICENSE.txt",
+      "target": "CamtrapDP-LICENSE.txt"
+    },
+    {
+      "source": "Launcher_CamTrapFlow_CTF/LEEME.txt",
+      "target": "LEEME.txt"
+    },
+    {
+      "source": "Modulo1_Img2WI/THIRD_PARTY_NOTICES.txt",
+      "target": "Img2WI_THIRD_PARTY_NOTICES.txt"
+    },
+    {
+      "source": "Modulo2_WI2CamtrapDP/THIRD_PARTY_NOTICES.txt",
+      "target": "WI2CamtrapDP_THIRD_PARTY_NOTICES.txt"
+    },
+    {
+      "source": "Modulo3_WIsualization/THIRD_PARTY_NOTICES.txt",
+      "target": "WIsualization_THIRD_PARTY_NOTICES.txt"
+    }
+  ]
+}

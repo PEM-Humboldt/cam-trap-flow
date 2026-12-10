@@ -2,14 +2,14 @@
 
 **An open, reproducible desktop workflow to mobilize camera-trap biodiversity data from Wildlife Insights to GBIF**
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Version](https://img.shields.io/badge/version-1.0-blue.svg)
-![Camtrap DP](https://img.shields.io/badge/Camtrap%20DP-1.0-success.svg)
+![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)
+![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)
+![Camtrap DP](https://img.shields.io/badge/Camtrap%20DP-1.0.2-success.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey.svg)
 
 **English** | [Español](#camtrapflow-ctf-1)
 
-*Last updated: 24 June 2026 · Version 1.0*
+*Version 1.1.0*
 
 ---
 
@@ -26,7 +26,7 @@ The suite runs locally on Windows as a portable application, requiring **no inst
 ### Key features
 
 - Automated conversion of camera-trap videos into standardized, timestamped images.
-- Conversion to the **Camtrap Data Package (Camtrap DP) standard, version 1.0**, ready for publication.
+- Conversion to **Camtrap Data Package (Camtrap DP) 1.0.2** for review and publication.
 - Automated **Frictionless** validation and time-zone standardization.
 - Ecological analysis and scientific visualization.
 - Unified graphical launcher for centralized operation.
@@ -39,7 +39,7 @@ The suite runs locally on Windows as a portable application, requiring **no inst
 | Module | Name | Description | Docs |
 | --- | --- | --- | --- |
 | Module 1 | **Img2WI** | Converts camera-trap videos into organized, timestamped image sequences ready for upload and AI-assisted identification in Wildlife Insights. | [README](Modulo1_Img2WI/README.md) |
-| Module 2 | **WI2CamtrapDP** | Converts Wildlife Insights project exports into a fully compliant Camtrap DP (v1.0) package — deployments, media, observations and datapackage metadata — with automated Frictionless validation. | [README](Modulo2_WI2CamtrapDP/README.md) |
+| Module 2 | **WI2CamtrapDP** | Converts a Wildlife Insights project into Camtrap DP 1.0.2 tables and metadata and validates the package with Frictionless. | [README](Modulo2_WI2CamtrapDP/README.md) |
 | Module 3 | **WIsualization** | Statistical analysis and visualization: species-accumulation curves, activity patterns, deployment timelines, and presence/absence matrices. | [README](Modulo3_WIsualization/README.md) |
 | Launcher | **CamTrapFlow Launcher** | Centralized graphical interface to run the three modules from a single entry point. | [README](Launcher_CamTrapFlow_CTF/README.md) |
 
@@ -66,29 +66,31 @@ Together, these modules take a monitoring team from raw camera-trap records to a
 - No Python required (portable executable)
 
 **Developers**
-- Python 3.10+ (Img2WI, WI2CamtrapDP) / 3.12+ (WIsualization)
-- See `requirements.txt` in each module.
+- Python 3.13 (64-bit) for the shared development environment.
+- Install the shared dependencies with `setup_dev_environment.ps1`.
 
 ---
 
 ## Getting started
 
 **Run the packaged application (recommended)**
-1. Go to the [v1.0 release](https://github.com/PEM-Humboldt/cam-trap-flow/releases/tag/v1.0) and download `CamTrapFlow.exe` (full suite) or any individual module (`Img2WI.exe`, `WI2CamtrapDP.exe`, `WIsualization.exe`).
-2. Save it to a local folder (avoid cloud-synced folders and paths with spaces or special characters). The executables are portable — no installation or extraction needed.
-3. Double-click `CamTrapFlow.exe`. If Windows SmartScreen appears, choose *More info → Run anyway*.
+1. Obtain `CamTrapFlow.exe` and its SHA-256 file from the approved channel for the build you are testing.
+2. Save it to a local folder and verify its SHA-256. The launcher contains all three modules.
+3. Open `CamTrapFlow.exe` and select a module.
 
 **Run from source**
 1. Clone this repository.
-2. Install the dependencies of each module: `pip install -r requirements.txt`.
-3. Run each entry point (`Lanzador.py` for the launcher; see each module's README). FFmpeg is required for Img2WI (see `Modulo1_Img2WI/requirements.txt`).
+2. Run `setup_dev_environment.ps1` from the repository root.
+3. Open `CamTrapFlow-desarrollo.code-workspace` in VS Code or follow the module readmes. See the [Img2WI requirements for FFmpeg](Modulo1_Img2WI/README.md).
 
 No cost or account is required to review or operate CamTrapFlow.
 
 ---
 
 ## Documentation
-- User manual (ES): [CamTrapFlow User Manual v1.0 (PDF)](https://github.com/PEM-Humboldt/cam-trap-flow/releases/download/v1.0/CamTrapFlow_User_Manual_v1.0_ES.pdf)
+- The CamTrapFlow 1.1.0 user manual (ES) is distributed with the executable in the institutional download folder.
+- Previous version: [CamTrapFlow User Manual v1.0 (PDF)](https://github.com/PEM-Humboldt/cam-trap-flow/releases/download/v1.0/CamTrapFlow_User_Manual_v1.0_ES.pdf)
+- [Windows build and distribution guide](docs/DISTRIBUCION_WINDOWS.md)
 - Module documentation: see the table above.
 
 Related standards and platforms: [Camtrap DP](https://camtrap-dp.tdwg.org/) · [Wildlife Insights](https://www.wildlifeinsights.org/) · [GBIF](https://www.gbif.org/) · [SiB Colombia](https://biodiversidad.co/)
@@ -97,13 +99,13 @@ Related standards and platforms: [Camtrap DP](https://camtrap-dp.tdwg.org/) · [
 
 ## Open source and licensing
 
-All source code and documentation are released under the **MIT License** (see [`LICENSE`](LICENSE)). The packaged application redistributes third-party components (FFmpeg, PyQt, and others) under their respective licenses; see [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
+CamTrapFlow is a free, publicly available tool: anyone may use, study, modify and redistribute it under the terms of the GPL v3. CamTrapFlow 1.1.0 source code is licensed under **GNU GPL v3 or later**. The Windows executable is distributed under GNU GPL v3 with PyQt5. See [`COPYRIGHT`](COPYRIGHT) and [`LICENSE`](LICENSE). Notices from previous editions are preserved in [`LICENSE-MIT-HISTORICA.txt`](LICENSE-MIT-HISTORICA.txt). Bundled components retain their own terms. See [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
 
 ---
 
 ## How to cite
 
-Acevedo, C. C., & Díaz-Pulido, A. (2026). *CamTrapFlow (CTF): an open, reproducible desktop workflow to mobilize camera-trap biodiversity data from Wildlife Insights to GBIF (v1.0)* [Software]. Red OTUS, Alexander von Humboldt Biological Resources Research Institute. https://github.com/PEM-Humboldt/cam-trap-flow
+Acevedo, C. C., & Diaz-Pulido, A. (2026). *CamTrapFlow (CTF) Open and reproducible desktop tool for processing and analysing camera-trap biodiversity data* (v1.1.0) [Software]. Red OTUS, Alexander von Humboldt Biological Resources Research Institute.
 
 See also [`CITATION.cff`](CITATION.cff).
 
@@ -115,7 +117,7 @@ See also [`CITATION.cff`](CITATION.cff).
 Bioengineer (Universidad de Antioquia), Data Scientist.
 ORCID: [0000-0002-7864-0775](https://orcid.org/0000-0002-7864-0775)
 
-**Angélica Díaz-Pulido** — Co-author and scientific coordinator.
+**Angélica Diaz-Pulido** — Co-author and scientific coordinator.
 Associate Researcher, Center for Socioecological Studies and Global Change, Knowledge Management Directorate, Alexander von Humboldt Biological Resources Research Institute.
 ORCID: [0000-0003-4166-4084](https://orcid.org/0000-0003-4166-4084)
 
@@ -137,7 +139,7 @@ This repository does not version sensitive data, real field datasets, intermedia
 
 [English](#camtrapflow-ctf) | **Español**
 
-*Última actualización: 24 de junio de 2026 · Versión 1.0*
+*Versión 1.1.0*
 
 ---
 
@@ -154,7 +156,7 @@ La suite se ejecuta localmente en Windows como una aplicación portable, **sin i
 ### Características principales
 
 - Conversión automatizada de videos de cámaras trampa en imágenes estandarizadas y con marca temporal.
-- Conversión al estándar **Camtrap Data Package (Camtrap DP), versión 1.0**, listo para publicación.
+- Conversión a **Camtrap Data Package (Camtrap DP) 1.0.2** para revisión y publicación.
 - Validación automática con **Frictionless** y estandarización de zona horaria.
 - Análisis ecológico y visualización científica.
 - Lanzador gráfico unificado para operación centralizada.
@@ -167,7 +169,7 @@ La suite se ejecuta localmente en Windows como una aplicación portable, **sin i
 | Módulo | Nombre | Descripción | Docs |
 | --- | --- | --- | --- |
 | Módulo 1 | **Img2WI** | Convierte videos de cámaras trampa en secuencias de imágenes organizadas y con marca temporal, listas para cargar e identificar con apoyo de IA en Wildlife Insights. | [README](Modulo1_Img2WI/README.md) |
-| Módulo 2 | **WI2CamtrapDP** | Convierte las exportaciones de proyecto de Wildlife Insights en un paquete Camtrap DP (v1.0) conforme al estándar —deployments, media, observations y metadatos datapackage— con validación automática Frictionless. | [README](Modulo2_WI2CamtrapDP/README.md) |
+| Módulo 2 | **WI2CamtrapDP** | Convierte un proyecto de Wildlife Insights a Camtrap DP 1.0.2 y valida las tablas y los metadatos con Frictionless. | [README](Modulo2_WI2CamtrapDP/README.md) |
 | Módulo 3 | **WIsualization** | Análisis estadístico y visualización: curvas de acumulación de especies, patrones de actividad, líneas de tiempo de despliegues y matrices de presencia/ausencia. | [README](Modulo3_WIsualization/README.md) |
 | Launcher | **CamTrapFlow Launcher** | Interfaz gráfica centralizada para ejecutar los tres módulos desde un único punto de acceso. | [README](Launcher_CamTrapFlow_CTF/README.md) |
 
@@ -194,31 +196,34 @@ En conjunto, estos módulos llevan a un equipo de monitoreo desde los registros 
 - No requiere Python (ejecutable portable)
 
 **Desarrolladores**
-- Python 3.10+ (Img2WI, WI2CamtrapDP) / 3.12+ (WIsualization)
-- Ver `requirements.txt` en cada módulo.
+- Python 3.13 de 64 bits para el entorno común de desarrollo.
+- Instale las dependencias compartidas con `setup_dev_environment.ps1`.
 
 ---
 
 ## Inicio rápido
 
 **Ejecutar la aplicación empaquetada (recomendado)**
-1. Entra al [release v1.0](https://github.com/PEM-Humboldt/cam-trap-flow/releases/tag/v1.0) y descarga `CamTrapFlow.exe` (suite completa) o cualquier módulo individual (`Img2WI.exe`, `WI2CamtrapDP.exe`, `WIsualization.exe`).
-2. Guárdalo en una carpeta local (evita carpetas sincronizadas con la nube y rutas con espacios o caracteres especiales). Los ejecutables son portables: no requieren instalación ni descompresión.
-3. Haz doble clic en `CamTrapFlow.exe`. Si aparece Windows SmartScreen, elige *Más información → Ejecutar de todos modos*.
+1. Obtenga `CamTrapFlow.exe` y su archivo de SHA-256 por el canal autorizado para la versión que va a probar.
+2. Guarde el ejecutable en una carpeta local y verifique su SHA-256. El launcher contiene los tres módulos.
+3. Abra `CamTrapFlow.exe` y seleccione un módulo.
 
 **Ejecutar desde el código fuente**
-1. Clona este repositorio.
-2. Instala las dependencias de cada módulo: `pip install -r requirements.txt`.
-3. Ejecuta cada punto de entrada (`Lanzador.py` para el launcher; ver el README de cada módulo). Img2WI requiere FFmpeg (ver `Modulo1_Img2WI/requirements.txt`).
+1. Clone este repositorio.
+2. Ejecute `setup_dev_environment.ps1` desde la raíz del repositorio.
+3. Abra `CamTrapFlow-desarrollo.code-workspace` en VS Code o siga el README de cada módulo. Consulte los [requisitos de FFmpeg para Img2WI](Modulo1_Img2WI/README.md).
+
+La tarea **CamTrapFlow: ejecutar pruebas** de VS Code ejecuta las verificaciones de los tres módulos con el entorno común. El README del launcher describe las comprobaciones que requieren ejecutables compilados. Versione el código, los recursos, los esquemas, los avisos, las recetas de compilación y las pruebas reproducibles. Guarde los insumos institucionales y los binarios fuera del historial de Git.
 
 No se requiere costo ni cuenta para revisar u operar CamTrapFlow.
 
 ---
 
 ## Documentación
-## Documentación
-- Manual de usuario (ES): [Manual de usuario CamTrapFlow v1.0 (PDF)](https://github.com/PEM-Humboldt/cam-trap-flow/releases/download/v1.0/CamTrapFlow_User_Manual_v1.0_ES.pdf)
-- Documentación de los módulos: ver la tabla anterior.
+- El manual de usuario de CamTrapFlow 1.1.0 se distribuye junto al ejecutable en la carpeta institucional de descarga.
+- Versión anterior: [Manual de usuario CamTrapFlow v1.0 (PDF)](https://github.com/PEM-Humboldt/cam-trap-flow/releases/download/v1.0/CamTrapFlow_User_Manual_v1.0_ES.pdf)
+- [Guía de compilación y distribución para Windows](docs/DISTRIBUCION_WINDOWS.md)
+- Los README de la tabla describen las entradas, salidas y pruebas de cada módulo. Mantenga los datos reales fuera del repositorio.
 
 Estándares y plataformas relacionados: [Camtrap DP](https://camtrap-dp.tdwg.org/) · [Wildlife Insights](https://www.wildlifeinsights.org/) · [GBIF](https://www.gbif.org/) · [SiB Colombia](https://biodiversidad.co/)
 
@@ -226,13 +231,13 @@ Estándares y plataformas relacionados: [Camtrap DP](https://camtrap-dp.tdwg.org
 
 ## Código abierto y licenciamiento
 
-Todo el código fuente y la documentación se publican bajo la **Licencia MIT** (ver [`LICENSE`](LICENSE)). La aplicación empaquetada redistribuye componentes de terceros (FFmpeg, PyQt, entre otros) bajo sus respectivas licencias; ver [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
+CamTrapFlow es una herramienta de uso público y gratuito: cualquier persona puede usarla, estudiarla, modificarla y redistribuirla bajo los términos de la GPL v3. El código propio de CamTrapFlow 1.1.0 se distribuye bajo **GNU GPL v3 o posterior**. El ejecutable de Windows se distribuye bajo GNU GPL v3 con PyQt5. Consulte [`COPYRIGHT`](COPYRIGHT) y [`LICENSE`](LICENSE). Los avisos de ediciones anteriores se conservan en [`LICENSE-MIT-HISTORICA.txt`](LICENSE-MIT-HISTORICA.txt). Los componentes de terceros conservan sus respectivas licencias. Consulte [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
 
 ---
 
 ## Cómo citar
 
-Acevedo, C. C., & Díaz-Pulido, A. (2026). *CamTrapFlow (CTF): flujo de trabajo de escritorio, abierto y reproducible, para movilizar datos de biodiversidad de fototrampeo desde Wildlife Insights hacia GBIF (v1.0)* [Software]. Red OTUS, Instituto de Investigación de Recursos Biológicos Alexander von Humboldt. https://github.com/PEM-Humboldt/cam-trap-flow
+Acevedo, C. C., & Diaz-Pulido, A. (2026). *CamTrapFlow (CTF) Herramienta de trabajo de escritorio, abierto y reproducible, para procesar y analizar datos de biodiversidad obtenidos por fototrampeo* (v1.1.0) [Software]. Red OTUS, Instituto de Investigación de Recursos Biológicos Alexander von Humboldt.
 
 Ver también [`CITATION.cff`](CITATION.cff).
 
@@ -244,7 +249,7 @@ Ver también [`CITATION.cff`](CITATION.cff).
 Bioingeniero (Universidad de Antioquia), Data Scientist.
 ORCID: [0000-0002-7864-0775](https://orcid.org/0000-0002-7864-0775)
 
-**Angélica Díaz-Pulido** — Coautora y coordinadora científica.
+**Angélica Diaz-Pulido** — Coautora y coordinadora científica.
 Investigadora Adjunta, Centro de Estudios Socioecológicos y Cambio Global, Dirección de Conocimiento, Instituto de Investigación de Recursos Biológicos Alexander von Humboldt.
 ORCID: [0000-0003-4166-4084](https://orcid.org/0000-0003-4166-4084)
 

@@ -1,63 +1,83 @@
-# -*- coding: utf-8 -*-
-"""
-WI2CamtrapDP - Validación
-==========================
+"""Validación estructural y de coberturas del paquete Camtrap DP."""
 
-Funciones para validar Data Packages con Frictionless Framework.
-
-Proporciona validación automática de archivos datapackage.json y sus
-recursos asociados (CSVs) según el estándar Camtrap-DP v1.0.2.
-
-Módulo: validator.py
-Autor: Cristian C. Acevedo
-Organización: Instituto Humboldt - Red OTUS
-Última actualización: 23 de diciembre de 2025
-"""
-
+import json
+from datetime import date
+from pathlib import Path
 from typing import Tuple, Any
 
 
+def _validate_descriptor(descriptor: dict, basepath: Path):
+    """Resuelve los recursos relativos desde el directorio del descriptor."""
+    from frictionless import Package
+
+    # Entregar el descriptor directamente evita interpretar «#» en la ruta
+    # como un fragmento de URL.
+    return Package.from_descriptor(descriptor, basepath=str(basepath)).validate()
+
+
 def validate_datapackage(datapackage_path: str) -> Tuple[bool, Any]:
-    """
-    Valida un Data Package Camtrap-DP con Frictionless Framework.
-    
-    Verifica la conformidad del datapackage.json y sus recursos (CSVs)
-    con el estándar Camtrap-DP, incluyendo:
-        - Estructura del datapackage.json
-        - Esquemas de tablas (deployments, media, observations)
-        - Tipos de datos y valores de campos
-        - Restricciones y reglas de validación
-        - Integridad referencial entre tablas
-    
-    Args:
-        datapackage_path: Ruta al archivo datapackage.json a validar
-    
-    Returns:
-        Tuple[bool, Any]: Tupla con:
-            - bool: True si el datapackage es válido, False en caso contrario
-            - Any: Objeto Report de Frictionless con detalles de validación,
-                   o string con mensaje de error si Frictionless no está disponible
-    
-    Example:
-        >>> valid, report = validate_datapackage("output/datapackage.json")
-        >>> if valid:
-        ...     print("✓ Datapackage válido")
-        ... else:
-        ...     print(f"✗ Errores: {report}")
-        
-    Note:
-        - Requiere Frictionless Framework: pip install frictionless
-        - Si Frictionless no está instalado, retorna (False, error_msg)
-          sin interrumpir el flujo de procesamiento
-        - La validación puede tomar varios segundos para datasets grandes
-        
-    Raises:
-        No lanza excepciones. Los errores se retornan como (False, error_msg).
-    """
+    """Valida el descriptor y sus recursos mediante Frictionless."""
     try:
-        from frictionless import validate
-        report = validate(datapackage_path)
+        path = Path(datapackage_path).resolve()
+        descriptor = json.loads(path.read_text(encoding="utf-8-sig"))
+        report = _validate_descriptor(descriptor, path.parent)
         return bool(report.valid), report
-    except Exception as e:
-        # Si Frictionless no está disponible o hay error, no bloquear
-        return False, str(e)
+    except Exception as exc:
+        return False, str(exc)
+
+
+def validate_coverage_metadata(datapackage: dict) -> tuple[bool, list[str]]:
+    """Valida las coberturas espacial, temporal y taxonómica del descriptor."""
+    errors: list[str] = []
+
+    spatial = datapackage.get("spatial")
+    if not isinstance(spatial, dict):
+        errors.append("Falta la cobertura espacial.")
+    else:
+        if spatial.get("type") not in {"Point", "Polygon"}:
+            errors.append("La cobertura espacial debe ser GeoJSON Point o Polygon.")
+        bbox = spatial.get("bbox")
+        if not isinstance(bbox, list) or len(bbox) != 4:
+            errors.append("La cobertura espacial debe incluir un bbox de cuatro valores.")
+        else:
+            try:
+                min_lon, min_lat, max_lon, max_lat = map(float, bbox)
+                if min_lon > max_lon or min_lat > max_lat:
+                    errors.append("Los límites de la cobertura espacial son inconsistentes.")
+                if not (-180 <= min_lon <= 180 and -180 <= max_lon <= 180):
+                    errors.append("La longitud de la cobertura espacial está fuera de rango.")
+                if not (-90 <= min_lat <= 90 and -90 <= max_lat <= 90):
+                    errors.append("La latitud de la cobertura espacial está fuera de rango.")
+            except (TypeError, ValueError):
+                errors.append("El bbox de la cobertura espacial debe ser numérico.")
+        if "coordinates" not in spatial:
+            errors.append("La cobertura espacial no contiene coordenadas.")
+
+    temporal = datapackage.get("temporal")
+    if not isinstance(temporal, dict):
+        errors.append("Falta la cobertura temporal.")
+    else:
+        try:
+            start = date.fromisoformat(str(temporal.get("start", "")))
+            end = date.fromisoformat(str(temporal.get("end", "")))
+            if start > end:
+                errors.append("El inicio de la cobertura temporal es posterior al final.")
+        except ValueError:
+            errors.append("La cobertura temporal debe usar fechas ISO YYYY-MM-DD.")
+
+    taxonomic = datapackage.get("taxonomic")
+    if not isinstance(taxonomic, list):
+        errors.append("Falta la cobertura taxonómica.")
+    else:
+        scientific_names: list[str] = []
+        for index, item in enumerate(taxonomic):
+            if not isinstance(item, dict) or not str(item.get("scientificName", "")).strip():
+                errors.append(
+                    f"La entrada taxonómica {index + 1} no contiene scientificName."
+                )
+                continue
+            scientific_names.append(str(item["scientificName"]).strip())
+        if len(scientific_names) != len(set(scientific_names)):
+            errors.append("La cobertura taxonómica contiene nombres duplicados.")
+
+    return not errors, errors

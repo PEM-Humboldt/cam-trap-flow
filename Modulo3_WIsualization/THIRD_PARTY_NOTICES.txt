@@ -1,0 +1,34 @@
+THIRD-PARTY NOTICES — Module 3 (WIsualization)
+================================================
+
+WIsualization depends on and, in its portable executable, redistributes the
+following third-party components under their respective licenses. CamTrapFlow
+is licensed under GNU GPL v3 or later. See the repository-level
+THIRD_PARTY_NOTICES.txt for the suite-wide notice.
+
+Direct runtime dependencies used for the validated Windows build:
+
+- PyQt5 5.15.11 — GPL v3 or a commercial Riverbank license.
+  Project: https://www.riverbankcomputing.com/software/pyqt/
+- Qt 5.15.2, distributed with PyQt5 — LGPL v3 or commercial.
+  Project: https://www.qt.io/
+- pandas 3.0.6 — BSD-3-Clause.
+  Project: https://pandas.pydata.org/
+- numpy 2.5.3 — BSD-3-Clause.
+  Project: https://numpy.org/
+- matplotlib 3.11.2 — Matplotlib license (PSF/BSD compatible).
+  Project: https://matplotlib.org/
+- scipy 1.18.1 — BSD-3-Clause.
+  Project: https://scipy.org/
+- python-dateutil 2.9.0.post0 — Apache-2.0 / BSD.
+- Pillow 12.3.0 — HPND. It is installed transitively by matplotlib and can be
+  bundled for image support.
+
+PyInstaller 6.22.3 is used only as a build tool. It is licensed under GPL v2+
+with an exception that permits distribution of executables produced with its
+bootloader.
+
+LICENSING NOTE
+--------------
+The executable uses the GPL distribution of PyQt5 and is therefore distributed
+under GNU GPL v3, as part of CamTrapFlow 1.1.0.

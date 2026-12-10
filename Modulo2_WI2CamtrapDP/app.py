@@ -1,74 +1,34 @@
-# -*- coding: utf-8 -*-
-"""
-WI2CamtrapDP - Interfaz Gráfica de Conversión Wildlife Insights a Camtrap-DP
-============================================================================
-
-Aplicación de escritorio para convertir exportaciones de Wildlife Insights (formato ZIP)
-al estándar Camtrap Data Package (Camtrap-DP v1.0.2) para publicación y análisis.
-
-Características principales:
-    - Procesamiento de exportaciones de PROYECTO (no soporta iniciativas de WI)
-    - Compatibilidad con API nueva (process_zip) y antigua (process) del procesador
-    - Interfaz adaptable HiDPI con tamaño inicial relativo y scroll automático
-    - Seguimiento de ejecución con dos vistas: Resumen (tabla) y Detalles (log textual)
-    - Generación automática de plantilla de correo para publicación en SIB Colombia
-    - Validación integrada con Frictionless Framework
-    - Empaquetado automático en ZIP con timestamp
-
-Módulo: app.py
-Autor: Cristian C. Acevedo
-Organización: Instituto Humboldt - Red OTUS
-Versión: 1.0.0
-Última actualización: 23 de diciembre de 2025
-Licencia: Ver LICENSE
-"""
-
-# ============================================================================
-# IMPORTS
-# ============================================================================
+"""Interfaz de conversión de proyectos de Wildlife Insights a Camtrap DP."""
 
 import sys
 import os
+import re
 import zipfile
 import json
+import threading
 from pathlib import Path
 from datetime import datetime
 
-# Librerías de terceros
 import pytz
-from PyQt5 import QtWidgets, uic, QtCore
-from PyQt5.QtCore import Qt, QObject, QThread, pyqtSignal
-from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5 import QtWidgets, uic, QtCore, QtGui
+from PyQt5.QtCore import Qt, QObject, QThread, pyqtSignal, QStandardPaths
+from PyQt5.QtGui import QColor, QIcon, QPixmap
 from PyQt5.QtWidgets import (
-    QFileDialog, QMessageBox, QTabWidget, QTableWidget, QTableWidgetItem,
+    QFileDialog, QMessageBox, QTableWidget, QTableWidgetItem,
     QLabel, QWidget, QHBoxLayout, QVBoxLayout, QGroupBox, QFrame,
     QDialog, QDialogButtonBox, QTextEdit, QPushButton
 )
 
-# Módulo de procesamiento Camtrap-DP
 from camtrapdp.processor import process_zip as _proc_zip
 
 
-# ============================================================================
-# WIDGETS PERSONALIZADOS
-# ============================================================================
-
 class AspectLabel(QLabel):
-    """
-    QLabel personalizado que reescala imágenes manteniendo la proporción de aspecto.
-    
-    Permite controlar el modo de ajuste (altura, ancho o ambos) y reescala
-    automáticamente el QPixmap cuando cambia el tamaño del widget.
-    
-    Args:
-        parent: Widget padre (opcional)
-        fit: Modo de ajuste - "height", "width" o "both"
-    """
+    """Etiqueta que ajusta una imagen sin alterar su proporción."""
     
     def __init__(self, parent=None, fit="height"):
         super().__init__(parent)
-        self._orig = None  # QPixmap original sin escalar
-        self._fit = fit    # Modo de ajuste: "height" | "width" | "both"
+        self._orig = None
+        self._fit = fit
         self.setAlignment(Qt.AlignCenter)
     
     def setPixmap(self, pm: QPixmap):
@@ -98,226 +58,164 @@ class AspectLabel(QLabel):
         super().setPixmap(pm2)
 
 
-# ============================================================================
-# RESOLUCIÓN DE PIPELINE (COMPATIBILIDAD API NUEVA/ANTIGUA)
-# ============================================================================
+class CopyableLogTable(QTableWidget):
+    """Tabla de seguimiento con copia por teclado y menú contextual."""
+
+    def _selection_text(self, all_rows: bool = False) -> str:
+        indexes = []
+        if all_rows:
+            indexes = [
+                self.model().index(row, column)
+                for row in range(self.rowCount())
+                for column in range(self.columnCount())
+            ]
+        else:
+            indexes = sorted(
+                self.selectedIndexes(),
+                key=lambda index: (index.row(), index.column()),
+            )
+        if not indexes:
+            return ""
+        rows: dict[int, dict[int, str]] = {}
+        for index in indexes:
+            rows.setdefault(index.row(), {})[index.column()] = str(index.data() or "")
+        return "\n".join(
+            "\t".join(columns[column] for column in sorted(columns))
+            for _, columns in sorted(rows.items())
+        )
+
+    def copy_selection(self, all_rows: bool = False) -> None:
+        text = self._selection_text(all_rows=all_rows)
+        if text:
+            QtWidgets.QApplication.clipboard().setText(text)
+
+    def keyPressEvent(self, event):
+        if event.matches(QtGui.QKeySequence.Copy):
+            self.copy_selection()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QtWidgets.QMenu(self)
+        copy_selected = menu.addAction("Copiar selección")
+        copy_all = menu.addAction("Copiar todo el seguimiento")
+        selected = menu.exec_(event.globalPos())
+        if selected is copy_selected:
+            self.copy_selection()
+        elif selected is copy_all:
+            self.copy_selection(all_rows=True)
+
+
+class ClosedComboWheelFilter(QObject):
+    """Evita cambios accidentales con la rueda cuando el desplegable está cerrado."""
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Wheel and not watched.view().isVisible():
+            event.ignore()
+            return True
+        return super().eventFilter(watched, event)
+
+
+def _localized_exception_message(exc: Exception) -> str:
+    """Convierte fallos técnicos frecuentes en mensajes accionables en español."""
+    message = str(exc).strip()
+    parser_match = re.search(
+        r"Expected\s+(\d+)\s+fields?.*?line\s+(\d+).*?saw\s+(\d+)",
+        message,
+        flags=re.IGNORECASE,
+    )
+    if parser_match:
+        expected, line, observed = parser_match.groups()
+        return (
+            f"La estructura del archivo CSV es inconsistente en la fila {line}: "
+            f"se esperaban {expected} campos y se encontraron {observed}. Revise "
+            "delimitadores adicionales, comillas sin cerrar o cambios manuales."
+        )
+    if isinstance(exc, zipfile.BadZipFile):
+        return "El archivo seleccionado no es un ZIP válido o está dañado."
+    if isinstance(exc, UnicodeDecodeError):
+        return "No fue posible leer un CSV porque su codificación de texto no es compatible."
+    if isinstance(exc, KeyError):
+        field = message.strip("'\"")
+        return f"No se encontró el campo requerido '{field}' en los datos de entrada."
+    if message:
+        spanish_markers = (
+            " no ", " falta ", " archivo ", " datos ", " validación", " proceso",
+            " registro", " columna", " fila", " proyecto", " requiere",
+        )
+        lowered = f" {message.casefold()} "
+        if any(marker in lowered for marker in spanish_markers):
+            return message
+    return (
+        "Se produjo un error técnico no previsto durante la conversión. Revise la "
+        "estructura del ZIP y los datos de entrada. Si persiste, informe al equipo "
+        f"técnico indicando la categoría {type(exc).__name__}."
+    )
+
+
+# Adaptador de la conversión
 
 def _resolve_pipeline():
-    """
-    Resuelve y retorna el pipeline de procesamiento compatible con la API disponible.
-    
-    Intenta usar primero la API nueva (process_zip) y si falla, usa la API antigua (process).
-    Esto garantiza compatibilidad con diferentes versiones del módulo camtrapdp.
-    
-    Returns:
-        callable: Función que ejecuta el pipeline con la firma:
-                  (zip_path, out_dir, options, log_cb, progress_cb) → (ok, work_dir, msg)
-                  
-                  Donde:
-                  - ok (bool): True si el procesamiento fue exitoso
-                  - work_dir (str): Ruta del directorio de trabajo generado
-                  - msg (str): Mensaje de resultado o error
-    """
+    """Crea el adaptador entre la interfaz y la API pública ``process_zip``."""
 
     def _check_artifacts(work_dir: Path):
-        """
-        Verifica la existencia de artefactos generados por el procesamiento.
-        
-        Comprueba que existan el directorio output, el datapackage.json y al menos
-        uno de los archivos CSV con contenido (tamaño > 0).
-        
-        Args:
-            work_dir: Directorio de trabajo del procesamiento
-            
-        Returns:
-            tuple: (ok, out, dp, csvs) donde:
-                   - ok (bool): True si los artefactos esenciales existen
-                   - out (Path): Ruta del directorio output
-                   - dp (Path): Ruta del datapackage.json
-                   - csvs (list[Path]): Lista de rutas de archivos CSV esperados
-        """
+        """Comprueba que existan el descriptor y al menos una tabla con contenido."""
         out = Path(work_dir) / "output"
         dp  = out / "datapackage.json"
         csvs = [out / "deployments.csv", out / "media.csv", out / "observations.csv"]
         ok = out.exists() and dp.exists() and any(p.exists() and p.stat().st_size > 0 for p in csvs)
         return ok, out, dp, csvs
 
-    try:
-        # ===== INTENTO 1: API NUEVA (process_zip) =====
-        # La API nueva es más robusta y moderna
-        from camtrapdp.processor import process_zip as _proc_zip
-
-        def run_pipeline(zip_path: Path, out_dir: Path, options: dict, log_cb, progress_cb):
-            """
-            Ejecuta el pipeline usando la API nueva (process_zip).
-            
-            Args:
-                zip_path: Ruta del archivo ZIP de Wildlife Insights
-                out_dir: Directorio de salida para los resultados
-                options: Diccionario con opciones de procesamiento
-                log_cb: Callback para mensajes de log
-                progress_cb: Callback para actualizaciones de progreso
-                
-            Returns:
-                tuple: (ok, work_dir, message)
-            """
-            try:
-                # Wrapper robusto que garantiza siempre emitir (porcentaje, mensaje)
-                def _safe_progress(*a, **k):
-                    """Normaliza llamadas de progreso a formato (pct, msg)."""
-                    try:
-                        pct = int(a[0]) if len(a) >= 1 else -1
-                    except Exception:
-                        pct = -1
-                    
-                    msg = ""
-                    if len(a) >= 2 and a[1] is not None:
-                        msg = str(a[1])
-                    elif "message" in k:
-                        msg = str(k.get("message") or "")
-                    
-                    try:
-                        progress_cb(pct, msg)
-                    except Exception:
-                        pass
-
-                # Ejecutar el procesamiento con la API nueva
-                work = _proc_zip(
-                    zip_path, out_dir,
-                    logger=log_cb,
-                    report_progress=_safe_progress,
-                    validate=bool(options.get("validate", True)),
-                    make_zip=bool(options.get("make_zip", True)),
-                    overwrite=bool(options.get("overwrite", False)),
-                    timezone_hint=str(options.get("timezone_hint", "America/Bogota")),
-                )
-
-                # Verificar que se generaron los artefactos esperados
-                work_dir = Path(str(work))
-                ok, _, _, _ = _check_artifacts(work_dir)
-                if not ok:
-                    return False, str(work_dir), (
-                        "No se generaron artefactos (datapackage/CSV). Revisa permisos, "
-                        "espacio en disco o mensajes previos."
-                    )
-
-                return True, str(work_dir), "Proceso completado."
-            except Exception as e:
-                return False, "", f"{e}"
-
-        return run_pipeline
-
-    except Exception:
-        # ===== FALLBACK: API ANTIGUA (process) =====
-        # Si la API nueva no está disponible, usar la versión anterior
-        from camtrapdp.processor import process as _proc_old
+    def run_pipeline(zip_path: Path, out_dir: Path, options: dict, log_cb, progress_cb):
+        """Ejecuta la conversión y normaliza su resultado para la interfaz."""
         try:
-            from camtrapdp.config import Options as _Options
-        except Exception:
-            # Crear clase Options dinámicamente si no existe
-            class _Options:
-                def __init__(self, **kw):
-                    self.__dict__.update(kw)
+            def safe_progress(*args, **kwargs):
+                """Normaliza cualquier actualización como ``(porcentaje, mensaje)``."""
+                try:
+                    percentage = int(args[0]) if args else -1
+                except (TypeError, ValueError):
+                    percentage = -1
+                message = ""
+                if len(args) >= 2 and args[1] is not None:
+                    message = str(args[1])
+                elif "message" in kwargs:
+                    message = str(kwargs.get("message") or "")
+                try:
+                    progress_cb(percentage, message)
+                except Exception:
+                    pass
 
-        def run_pipeline(zip_path: Path, out_dir: Path, options: dict, log_cb, progress_cb):
-            """
-            Ejecuta el pipeline usando la API antigua (process).
-            
-            Adaptador para mantener compatibilidad con versiones anteriores del procesador.
-            
-            Args:
-                zip_path: Ruta del archivo ZIP de Wildlife Insights
-                out_dir: Directorio de salida para los resultados
-                options: Diccionario con opciones de procesamiento
-                log_cb: Callback para mensajes de log
-                progress_cb: Callback para actualizaciones de progreso
-                
-            Returns:
-                tuple: (ok, work_dir, message)
-            """
-            try:
-                # Adaptadores para los callbacks de la API antigua
-                def _p(v):
-                    """Callback de progreso simplificado."""
-                    try:
-                        progress_cb(int(v), "")
-                    except Exception:
-                        pass
-                
-                def _s(msg):
-                    """Callback de estado/log."""
-                    try:
-                        log_cb(msg)
-                    except Exception:
-                        pass
-                
-                def _l(msg):
-                    """Callback adicional de log."""
-                    try:
-                        log_cb(msg)
-                    except Exception:
-                        pass
-
-                # Construir objeto de opciones para la API antigua
-                opts = _Options(
-                    timezone_hint=str(options.get("timezone_hint", "America/Bogota")),
-                    validate=bool(options.get("validate", True)),
-                    make_zip=bool(options.get("make_zip", True)),
-                    save_log=False,
-                    open_folder_after=False,
-                    overwrite=bool(options.get("overwrite", False)),
+            work_dir = Path(_proc_zip(
+                zip_path,
+                out_dir,
+                logger=log_cb,
+                report_progress=safe_progress,
+                validate=bool(options.get("validate", True)),
+                make_zip=bool(options.get("make_zip", True)),
+                overwrite=bool(options.get("overwrite", False)),
+                timezone_hint=str(options.get("timezone_hint", "America/Bogota")),
+                is_cancelled=options.get("is_cancelled"),
+            ))
+            artifacts_ok, _, _, _ = _check_artifacts(work_dir)
+            if not artifacts_ok:
+                return False, str(work_dir), (
+                    "No se generaron todos los artefactos requeridos. Revise los permisos, "
+                    "el espacio disponible y el seguimiento de la ejecución."
                 )
+            return True, str(work_dir), "Proceso completado."
+        except Exception as exc:
+            return False, "", _localized_exception_message(exc)
 
-                # Ejecutar procesamiento con la API antigua
-                res = _proc_old(str(zip_path), str(out_dir), opts,
-                                progress_cb=_p, status_cb=_s, log_cb=_l)
-
-                # La API antigua devuelve un diccionario con 'work_dir'
-                # Si no existe, inferir la ruta estándar
-                guess_dir = Path(out_dir) / f"WI2CamtrapDP_{Path(zip_path).stem}"
-                work_dir = Path(res.get("work_dir", str(guess_dir)))
-
-                # Verificar que se generaron los artefactos esperados
-                ok, _, _, _ = _check_artifacts(work_dir)
-                if not ok:
-                    return False, str(work_dir), (
-                        "No se generaron artefactos (datapackage/CSV). Revisa permisos, "
-                        "espacio en disco o mensajes previos."
-                    )
-
-                return True, str(work_dir), "Proceso completado."
-            except Exception as e:
-                return False, "", f"{e}"
-
-        return run_pipeline
+    return run_pipeline
 
 # Pipeline resuelto según la API disponible
 RUN_PIPELINE = _resolve_pipeline()
 
 
-# ============================================================================
-# WORKER: PROCESAMIENTO EN HILO SEPARADO
-# ============================================================================
+# Conversión en segundo plano
 class Worker(QObject):
-    """
-    Worker para ejecutar el pipeline de procesamiento en un hilo separado.
-    
-    Ejecuta el procesamiento de forma asíncrona para evitar bloquear la interfaz gráfica.
-    Emite señales para reportar progreso y resultado final.
-    
-    Signals:
-        progress (int, str): Emitido durante el procesamiento con (porcentaje, mensaje)
-                             El porcentaje puede ser -1 para indicar progreso indeterminado
-        finished (bool, str, str): Emitido al terminar con (ok, work_dir, mensaje)
-                                   - ok: True si fue exitoso
-                                   - work_dir: Directorio de trabajo generado
-                                   - mensaje: Descripción del resultado o error
-    
-    Attributes:
-        zip_path (Path): Ruta del archivo ZIP a procesar
-        out_dir (Path): Directorio de salida
-        options (dict): Opciones de procesamiento
-    """
+    """Ejecuta la conversión en un hilo de Qt y comunica su resultado por señales."""
     
     # Señales Qt
     progress = pyqtSignal(int, str)        # (porcentaje, mensaje)
@@ -328,6 +226,12 @@ class Worker(QObject):
         self.zip_path = Path(zip_path)
         self.out_dir = Path(out_dir)
         self.options = options
+        self._cancel_event = threading.Event()
+        self.options["is_cancelled"] = self._cancel_event.is_set
+
+    def cancel(self):
+        """Registra una solicitud de cancelación que el procesador consulta de forma segura."""
+        self._cancel_event.set()
     
     def _log(self, msg: str):
         """Emite un mensaje de log sin porcentaje de progreso."""
@@ -338,12 +242,7 @@ class Worker(QObject):
         self.progress.emit(int(pct), str(msg))
     
     def run(self):
-        """
-        Ejecuta el pipeline de procesamiento.
-        
-        Este método es llamado automáticamente cuando el QThread inicia.
-        Al terminar, emite la señal finished con los resultados.
-        """
+        """Ejecuta el procesador y emite el resultado o el mensaje de error."""
         ok, work_dir, err_or_ok = RUN_PIPELINE(
             self.zip_path, self.out_dir, self.options,
             log_cb=self._log, progress_cb=self._progress
@@ -351,57 +250,20 @@ class Worker(QObject):
         self.finished.emit(ok, work_dir, err_or_ok)
 
 
-# ============================================================================
-# FUNCIONES UTILITARIAS
-# ============================================================================
 
 def resource_path(*parts) -> Path:
-    """
-    Resuelve la ruta de recursos empaquetados (PyInstaller) o del código fuente.
-    
-    Cuando la aplicación está empaquetada con PyInstaller, los recursos se extraen
-    a una carpeta temporal (_MEIPASS). Esta función maneja ambos casos.
-    
-    Args:
-        *parts: Componentes de la ruta (ej: "assets", "icon.png")
-        
-    Returns:
-        Path: Ruta completa al recurso
-        
-    Example:
-        >>> icon = resource_path("assets", "app_icon.png")
-    """
+    """Resuelve un recurso del código fuente o del directorio temporal de PyInstaller."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return base.joinpath(*parts)
 
 
 def _now() -> str:
-    """
-    Retorna la hora actual en formato HH:MM:SS.
-    
-    Returns:
-        str: Hora actual formateada (ej: "14:35:22")
-    """
+    """Devuelve la hora local en formato HH:MM:SS."""
     return datetime.now().strftime("%H:%M:%S")
 
 
 def _tz_items_with_gmt(ids):
-    """
-    Genera lista de tuplas (texto_display, timezone_id) con offset GMT.
-    
-    Formatea cada zona horaria con su offset GMT para mejor visualización
-    en el combobox de zonas horarias.
-    
-    Args:
-        ids (list): Lista de IDs de zonas horarias (ej: ["America/Bogota", ...])
-        
-    Returns:
-        list[tuple]: Lista de tuplas ("(GMT+/-HH:MM) Timezone", "timezone_id")
-        
-    Example:
-        >>> _tz_items_with_gmt(["America/Bogota"])
-        [("(GMT-05:00) America/Bogota", "America/Bogota")]
-    """
+    """Genera las opciones de zona horaria con su desfase GMT actual."""
     items = []
     for tzid in ids:
         try:
@@ -412,38 +274,28 @@ def _tz_items_with_gmt(ids):
             hh, mm = divmod(abs(total_min), 60)
             items.append((f"(GMT{sign}{hh:02d}:{mm:02d}) {tzid}", tzid))
         except Exception:
-            # Si falla el parsing, agregar sin formato
             items.append((tzid, tzid))
     return items
 
 
 def _emoji_for(level: str) -> str:
-    """
-    Retorna el emoji correspondiente a un nivel de log.
-    
-    Args:
-        level: Nivel del mensaje ("ERROR", "WARN", "OK", "INFO")
-        
-    Returns:
-        str: Emoji representativo del nivel
-    """
+    """Devuelve el icono asociado al nivel del mensaje."""
     return {"ERROR": "🔴", "WARN": "🟡", "OK": "🟢", "INFO": "🔵"}.get(level, "🔵")
 
 
 def _level_from_msg(msg: str) -> str:
-    """
-    Infiere el nivel de log desde el contenido del mensaje.
-    
-    Analiza el texto del mensaje para determinar si es un error, advertencia,
-    mensaje exitoso o informativo.
-    
-    Args:
-        msg: Mensaje de log
-        
-    Returns:
-        str: Nivel inferido ("ERROR", "WARN", "OK", "INFO")
-    """
+    """Infiere el nivel de seguimiento a partir del mensaje."""
     s = msg.strip().lower()
+    for prefix in ("[error]", "[warn]", "[warning]", "[ok]", "[info]"):
+        if s.startswith(prefix):
+            s = s[len(prefix):].strip()
+            if prefix == "[error]":
+                return "ERROR"
+            if prefix in ("[warn]", "[warning]"):
+                return "WARN"
+            if prefix == "[ok]":
+                return "OK"
+            break
     if s.startswith("error") or "traceback" in s:
         return "ERROR"
     if s.startswith("warn") or "warning" in s or "advertencia" in s:
@@ -454,22 +306,7 @@ def _level_from_msg(msg: str) -> str:
 
 
 def _detect_initiative_zip(zip_path: Path) -> int:
-    """
-    Detecta si un ZIP es de iniciativa (no soportado) contando archivos images_*.csv.
-    
-    Las exportaciones de INICIATIVA contienen múltiples archivos images_*.csv
-    (uno por proyecto), mientras que las exportaciones de PROYECTO tienen solo uno.
-    
-    Args:
-        zip_path: Ruta del archivo ZIP a analizar
-        
-    Returns:
-        int: Número de archivos images_*.csv encontrados.
-             Si > 1, es una iniciativa (no soportada).
-             
-    Raises:
-        zipfile.BadZipFile: Si el archivo no es un ZIP válido
-    """
+    """Cuenta los archivos images_*.csv. Más de uno identifica una iniciativa."""
     count = 0
     with zipfile.ZipFile(str(zip_path), "r") as z:
         for n in z.namelist():
@@ -479,47 +316,173 @@ def _detect_initiative_zip(zip_path: Path) -> int:
     return count
 
 
-# ============================================================================
-# FUNCIÓN PRINCIPAL DE APLICACIÓN
-# ============================================================================
+def _build_publication_email(
+    datapackage: dict,
+    datapackage_path: Path,
+    work_dir: Path | None = None,
+) -> str:
+    """Construye el correo de solicitud de publicación a partir del descriptor."""
+
+    def value(key: str, default="") -> str:
+        raw = datapackage.get(key, default)
+        return "" if raw is None else str(raw).strip()
+
+    project = datapackage.get("project")
+    project = project if isinstance(project, dict) else {}
+    contributors = datapackage.get("contributors")
+    contributors = contributors if isinstance(contributors, list) else []
+    contact = next(
+        (
+            item
+            for item in contributors
+            if isinstance(item, dict) and item.get("role") == "contact"
+        ),
+        next((item for item in contributors if isinstance(item, dict)), {}),
+    )
+    title = value("title", project.get("title", "")) or "(título del proyecto)"
+    project_id = value("id", "") or "(identificador no disponible)"
+    description = value("description", "") or "(descripción no disponible)"
+    organization = str(contact.get("organization") or title).strip()
+    contact_name = str(contact.get("title") or "").strip()
+    if not contact_name:
+        contact_name = " ".join(
+            str(contact.get(part) or "").strip()
+            for part in ("firstName", "lastName")
+        ).strip()
+    contact_email = str(contact.get("email") or "").strip()
+    processed_at = value("created", "")
+    if not processed_at:
+        processed_at = datetime.fromtimestamp(datapackage_path.stat().st_mtime).astimezone().strftime(
+            "%Y-%m-%d %H:%M:%S %Z"
+        )
+    temporal = datapackage.get("temporal")
+    temporal = temporal if isinstance(temporal, dict) else {}
+    start_date = str(temporal.get("start") or "No indicada")
+    end_date = str(temporal.get("end") or "No indicada")
+    resource_names = [
+        Path(str(resource.get("path"))).name
+        for resource in datapackage.get("resources", [])
+        if isinstance(resource, dict) and resource.get("path")
+    ]
+    package_name = f"{work_dir.name}.zip" if work_dir else "paquete Camtrap-DP generado"
+    resource_list = "\n".join(f"• {item}" for item in resource_names)
+    subject = f"Solicitud de publicación Camtrap-DP – {title}"
+
+    return (
+        "Para: sib@humboldt.org.co\n\n"
+        f"Asunto: {subject}\n\n"
+        "Apreciado equipo del SiB Colombia:\n\n"
+        "Por medio de la presente solicito la revisión del conjunto de datos de cámaras "
+        "trampa descrito a continuación, con el propósito de continuar su proceso de "
+        "publicación:\n\n"
+        f"• Proyecto: {title}\n"
+        f"• Identificador de Wildlife Insights: {project_id}\n"
+        f"• Organización responsable: {organization}\n"
+        f"• Descripción: {description}\n"
+        f"• Cobertura temporal: {start_date} a {end_date}\n"
+        f"• Fecha y hora de generación del paquete: {processed_at}\n"
+        "• Estándar de salida: Camtrap Data Package 1.0.2\n"
+        "• Validación estructural: aprobada con Frictionless por WI2CamtrapDP 1.1.0\n\n"
+        f"Adjunto el archivo «{package_name}», que contiene:\n"
+        f"{resource_list}\n"
+        "• datapackage.json\n\n"
+        "Agradezco la revisión del paquete y quedo atento(a) a las observaciones o ajustes "
+        "que sean necesarios para avanzar con la publicación.\n\n"
+        "Cordial saludo,\n"
+        f"{contact_name or '(nombre de la persona responsable)'}\n"
+        f"{organization}\n"
+        f"{('Correo: ' + contact_email) if contact_email else ''}\n"
+    )
+
+
 
 def main():
-    """
-    Función principal de la aplicación WI2CamtrapDP.
-    
-    Inicializa la aplicación Qt, configura la interfaz gráfica, establece los
-    manejadores de eventos y ejecuta el loop principal de la aplicación.
-    
-    La aplicación permite convertir exportaciones de Wildlife Insights (formato ZIP)
-    al estándar Camtrap Data Package v1.0.2, con opciones de validación y empaquetado.
-    
-    Componentes principales:
-        - Configuración HiDPI para pantallas de alta resolución
-        - Carga de interfaz desde archivo .ui
-        - Configuración de widgets personalizados (logo, tabs, tablas)
-        - Manejadores de eventos para procesamiento asíncrono
-        - Sistema de seguimiento con vista resumida y detallada
-        
-    Returns:
-        int: Código de salida de la aplicación (0 si es exitoso)
-    """
-    # ========================================================================
-    # CONFIGURACIÓN HIDPI PARA PANTALLAS DE ALTA RESOLUCIÓN
-    # ========================================================================
+    if sys.platform == "win32":
+        from ctypes import windll
+
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "InstitutoHumboldt.CamTrapFlow.WI2CamtrapDP"
+        )
+    """Configura la aplicación Qt y conecta los controles con la conversión."""
+    # Escalado de Qt
     os.environ["QT_AUTO_SCREEN_SCALE_FACTOR"] = "1"
     os.environ["QT_ENABLE_HIGHDPI_SCALING"]   = "1"
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling, True)
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps, True)
+    # Oculta el botón «?» de los diálogos: la aplicación no ofrece ayuda contextual.
+    QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_DisableWindowContextHelpButton, True)
 
     app = QtWidgets.QApplication(sys.argv)
+    app.setApplicationName("WI2CamtrapDP")
+    app.setStyle("Fusion")
+    app.setStyleSheet("""
+        QWidget {
+            color: #183247;
+            font-size: 10pt;
+        }
+        QWidget#CamtrapDPTab, QMainWindow { background: #f4f7f8; }
+        QFrame#headerCard, QFrame#statusCard {
+            background: #ffffff;
+            border: 1px solid #d7e1e5;
+            border-radius: 10px;
+        }
+        QLabel#appTitle { color: #17324d; font-size: 19pt; font-weight: 700; }
+        QLabel#appSubtitle { color: #536b7a; font-size: 10pt; }
+        QLabel#versionBadge {
+            color: white; background: #155f75; border-radius: 11px;
+            padding: 6px 10px; font-weight: 700;
+        }
+        QLabel#workflowBar {
+            color: #24485e; background: #eaf3f6; border: 1px solid #cfe0e6;
+            border-radius: 6px; padding: 7px 12px;
+        }
+        QLabel#statusTitle { color: #17324d; font-weight: 700; font-size: 11pt; }
+        QLabel#statusDetail { color: #536b7a; }
+        QGroupBox {
+            background: #ffffff; border: 1px solid #d7e1e5;
+            border-radius: 8px; margin-top: 12px; padding-top: 8px;
+            font-weight: 650;
+        }
+        QGroupBox::title {
+            subcontrol-origin: margin; left: 12px; padding: 0 5px;
+            color: #17324d;
+        }
+        QLineEdit, QComboBox, QPlainTextEdit, QTextEdit, QTableWidget {
+            background: #ffffff; border: 1px solid #c8d5da; border-radius: 5px;
+            padding: 5px; selection-background-color: #267c95;
+        }
+        QLineEdit:focus, QComboBox:focus { border: 2px solid #267c95; }
+        QPushButton {
+            min-height: 30px; padding: 3px 12px; border-radius: 5px;
+            border: 1px solid #b9c9cf; background: #f7f9fa; font-weight: 600;
+        }
+        QPushButton:hover:enabled { background: #eaf3f6; border-color: #6d9eae; }
+        QPushButton:disabled { color: #92a1a8; background: #eef1f2; }
+        QPushButton[role="primary"] {
+            color: white; background: #176b80; border-color: #176b80;
+        }
+        QPushButton[role="primary"]:hover:enabled { background: #12586a; }
+        QPushButton[role="danger"] { color: #a33b32; background: #fff7f5; border-color: #d8aaa5; }
+        /* Los selectores por rol tienen prioridad sobre :disabled genérico; se repite
+           aquí para que los botones principal y de cancelar desactivados se vean grises. */
+        QPushButton[role="primary"]:disabled, QPushButton[role="danger"]:disabled {
+            color: #92a1a8; background: #eef1f2; border-color: #d7e1e5;
+        }
+        QProgressBar {
+            min-height: 20px; border: 1px solid #c8d5da; border-radius: 5px;
+            background: #eef2f3; text-align: center; font-weight: 600;
+        }
+        QProgressBar::chunk { background: #267c95; border-radius: 4px; }
+        QHeaderView::section {
+            background: #eaf0f2; color: #24485e; border: none;
+            border-right: 1px solid #d7e1e5; padding: 6px; font-weight: 700;
+        }
+        QTableWidget { gridline-color: #e5ecef; alternate-background-color: #f7fafb; }
+    """)
 
-    # ========================================================================
-    # CARGA DE INTERFAZ Y RECURSOS
-    # ========================================================================
-    # Cargar iconos de la aplicación
-    icon_png = resource_path("assets", "app_icon.png")
+    # Interfaz y recursos
     icon_ico = resource_path("assets", "app_icon.ico")
-    app_icon = QIcon(str(icon_png)) if icon_png.exists() else (QIcon(str(icon_ico)) if icon_ico.exists() else None)
+    app_icon = QIcon(str(icon_ico))
     
     # Cargar diseño de interfaz desde archivo .ui
     ui_file = resource_path("ui", "camtrapdp.ui")
@@ -527,104 +490,114 @@ def main():
     w.setWindowTitle("WI2CamtrapDP")
     
     # Aplicar icono a ventana y aplicación
-    if app_icon is not None:
+    if not app_icon.isNull():
         app.setWindowIcon(app_icon)
         w.setWindowIcon(app_icon)
 
-    # Ocultar “Guardar log de ejecución” si existe
-    if hasattr(w, "chkSaveLog"):
-        w.chkSaveLog.setChecked(False); w.chkSaveLog.setVisible(False); w.chkSaveLog.setEnabled(False)
-
-    # Tamaño inicial
+    # Aprovecha el área disponible sin introducir barras de desplazamiento externas.
     screen = w.screen() or app.primaryScreen()
     geo = screen.availableGeometry()
-    w.resize(int(geo.width()*0.85), int(geo.height()*0.85))
-    w.setMinimumSize(1000, 700)
+    target_width = min(1280, max(1000, int(geo.width() * 0.90)))
+    target_height = min(960, max(720, int(geo.height() * 0.94)))
+    w.resize(target_width, target_height)
+    w.setMinimumSize(min(1000, geo.width()), min(720, geo.height()))
 
-    # Encabezado
-    title_html = "<div style='font-size:18px; font-weight:700; text-align:center;'>📦 De Wildlife Insights a Camtrap-DP </div>"
-    obs_html = ("<div style='text-align:center;'>Convierte una exportación de Wildlife Insights (ZIP) al estándar "
-                "<i>Camtrap Data Package</i> (Camtrap-DP) para publicación y análisis.<br>"
-                "<b>Observación:</b> esta utilidad procesa únicamente exportaciones de <b>proyecto</b> (no iniciativas de WI).</div>")
+    # Encabezado principal de la suite
     central = w.centralWidget() if hasattr(w, "centralWidget") else w
     root_layout = central.layout()
-    header = QWidget(); hv = QVBoxLayout(header); hv.setContentsMargins(0,0,6,6)
-    hv.addWidget(QLabel(title_html))
-    lbl_obs = QLabel(obs_html); lbl_obs.setWordWrap(True); lbl_obs.setAlignment(Qt.AlignCenter)
-    hv.addWidget(lbl_obs)
+    header = QFrame(); header.setObjectName("headerCard")
+    header.setMaximumHeight(86)
+    hv = QHBoxLayout(header); hv.setContentsMargins(16, 11, 16, 11); hv.setSpacing(12)
+    header_icon = AspectLabel(fit="both"); header_icon.setFixedSize(48, 48)
+    if not app_icon.isNull():
+        header_icon.setPixmap(app_icon.pixmap(48, 48))
+    hv.addWidget(header_icon)
+    title_column = QVBoxLayout(); title_column.setSpacing(1)
+    app_title = QLabel("WI2CamtrapDP"); app_title.setObjectName("appTitle")
+    app_subtitle = QLabel("Exportaciones de Wildlife Insights → paquetes Camtrap-DP listos para revisión y publicación")
+    app_subtitle.setObjectName("appSubtitle"); app_subtitle.setWordWrap(True)
+    title_column.addWidget(app_title); title_column.addWidget(app_subtitle)
+    hv.addLayout(title_column, 1)
+    version_badge = QLabel("v1.1.0"); version_badge.setObjectName("versionBadge")
+    version_badge.setAlignment(Qt.AlignCenter)
+    hv.addWidget(version_badge, 0, Qt.AlignVCenter)
     if root_layout is not None:
         root_layout.insertWidget(0, header)
 
-    # ========================================================================
-    # SECCIÓN DE GUÍA: INSTRUCCIONES DE USO
-    # ========================================================================
-    # Crear widget con guía paso a paso para el usuario
-    guide_box = QGroupBox("📘 Guía rápida de uso")
+    workflow = QLabel(
+        "1  Seleccione el proyecto     ›     2  Inicie la conversión     ›     "
+        "3  Revise y comparta los resultados"
+    )
+    workflow.setObjectName("workflowBar"); workflow.setAlignment(Qt.AlignCenter)
+    workflow.setMaximumHeight(42)
+    if root_layout is not None:
+        root_layout.insertWidget(1, workflow)
+
+    # Guía rápida
+    guide_box = QGroupBox("Guía rápida")
+    guide_box.setMaximumHeight(82)
     gv = QVBoxLayout(guide_box)
     gv.setContentsMargins(10, 6, 10, 10)
     
-    # Contenido HTML con pasos numerados
     guide_html = (
-        "<ol style='margin:4px 0 4px 18px;'>"
-        "<li>Seleccione el archivo <i>ZIP</i> del proyecto (botón <b>Seleccionar…</b>).</li>"
-        "<li>Elija las <b>opciones</b> de validación y empaquetado según su necesidad.</li>"
-        "<li>Pulse <b>Procesar</b>; la barra mostrará el avance y el seguimiento detallará cada paso.</li>"
-        "<li>Al finalizar, abra la <b>carpeta de salida</b> o el <code>datapackage.json</code> con los botones inferiores.</li>"
-        "</ol>"
-        "Los resultados se guardan en la misma carpeta del ZIP, dentro de <code>WI2CamtrapDP_[nombre]_[fecha-hora]</code>."
+        "Seleccione el ZIP exportado desde un <b>único proyecto</b> de Wildlife Insights, "
+        "confirme la zona horaria y pulse <b>Iniciar conversión</b>. La herramienta valida, "
+        "empaqueta y guarda los resultados junto al ZIP de entrada, en "
+        "<code>WI2CamtrapDP_[proyecto]_[fecha-hora]</code>."
     )
-    gv.addWidget(QLabel(guide_html))
+    guide_label = QLabel(guide_html); guide_label.setWordWrap(True); gv.addWidget(guide_label)
 
     if root_layout is not None:
-        root_layout.insertWidget(1, guide_box)
+        root_layout.insertWidget(2, guide_box)
 
-    # ========================================================================
-    # SISTEMA DE SEGUIMIENTO: TABS CON VISTA RESUMIDA Y DETALLADA
-    # ========================================================================
+    # Sin altura máxima: con nombres de ZIP largos el detalle ocupa dos líneas y debe verse completo.
+    status_card = QFrame(); status_card.setObjectName("statusCard")
+    status_card.setStyleSheet("QFrame#statusCard { border-left: 4px solid #78909c; }")
+    status_layout = QVBoxLayout(status_card); status_layout.setContentsMargins(14, 8, 14, 8); status_layout.setSpacing(1)
+    status_title = QLabel("Listo para comenzar"); status_title.setObjectName("statusTitle")
+    status_detail = QLabel("Seleccione una exportación ZIP de un proyecto de Wildlife Insights.")
+    status_detail.setObjectName("statusDetail"); status_detail.setWordWrap(True)
+    status_layout.addWidget(status_title); status_layout.addWidget(status_detail)
+    if root_layout is not None:
+        root_layout.insertWidget(3, status_card)
+
+    # Seguimiento de la conversión
     gl = getattr(w, "groupLog", None)
     if gl and hasattr(w, "logConsole"):
-        # Cambiar título del groupBox para reflejar funcionalidad de seguimiento
-        if hasattr(gl, "setTitle"):
-            gl.setTitle("📋 Seguimiento de ejecución")
-        
-        # Crear sistema de tabs con dos vistas
-        w.logTabs = QTabWidget()
-        w.logTabs.setObjectName("logTabs")
-        
-        # ====================================================================
-        # TAB 1: VISTA RESUMIDA (TABLA)
-        # ====================================================================
-        # Crear tabla para mostrar resumen de eventos importantes
-        w.logTable = QTableWidget(0, 3)
+        gl.setTitle("📋 Seguimiento de la conversión")
+        w.logTable = CopyableLogTable(0, 3)
         w.logTable.setObjectName("logTable")
-        w.logTable.setHorizontalHeaderLabels(["Hora", "Nivel", "Mensaje"])
+        w.logTable.setHorizontalHeaderLabels(["Hora", "Estado", "Actividad"])
+        w.logTable.setColumnWidth(0, 86)
+        w.logTable.setColumnWidth(1, 120)
         w.logTable.horizontalHeader().setStretchLastSection(True)
         w.logTable.verticalHeader().setVisible(False)
         w.logTable.setEditTriggers(QTableWidget.NoEditTriggers)
-        w.logTable.setSelectionBehavior(QTableWidget.SelectRows)
+        w.logTable.setSelectionBehavior(QTableWidget.SelectItems)
+        w.logTable.setSelectionMode(QTableWidget.ExtendedSelection)
         w.logTable.setAlternatingRowColors(True)
-        
-        # ====================================================================
-        # TAB 2: VISTA DETALLADA (TEXTO)
-        # ====================================================================
-        # Reutilizar widget logConsole existente para vista de texto completo
+        w.logTable.setWordWrap(True)
+        # Altura mínima para ~5 mensajes; el panel crece con el espacio libre de la ventana
+        # (stretch del grupo de seguimiento) para mostrar más mensajes sin desplazarse.
+        w.logTable.setMinimumHeight(155)
+        w.logTable.setAccessibleName("Seguimiento de la conversión")
         gl.layout().removeWidget(w.logConsole)
-        
-        # Agregar ambas vistas como tabs
-        w.logTabs.addTab(w.logTable, "📊 Resumen")
-        w.logTabs.addTab(w.logConsole, "📝 Detalles")
-        gl.layout().addWidget(w.logTabs)
+        w.logConsole.deleteLater()
+        gl.layout().addWidget(w.logTable)
+        w.btnCopyLog = QPushButton("Copiar seguimiento", gl)
+        w.btnCopyLog.setObjectName("btnCopyLog")
+        w.btnCopyLog.setToolTip("Copiar todos los mensajes de seguimiento al portapapeles")
+        w.btnCopyLog.clicked.connect(lambda: w.logTable.copy_selection(all_rows=True))
+        gl.layout().addWidget(w.btnCopyLog, 0, Qt.AlignRight)
 
-    # ========================================================================
-    # FOOTER: LOGO Y CITACIÓN
-    # ========================================================================
+    # Cita sugerida
     footer = QFrame()
     fb = QHBoxLayout(footer)
     fb.setContentsMargins(0, 6, 0, 0)
     
     # Logo del Instituto Humboldt
     logo_lbl = AspectLabel(fit="height")
-    logo_lbl.setFixedHeight(18)
+    logo_lbl.setFixedHeight(88)
     logo_path = resource_path("assets", "logo_humboldt.png")
     if logo_path.exists():
         pm = QPixmap(str(logo_path))
@@ -635,14 +608,57 @@ def main():
     fb.addSpacing(8)
     
     # Texto de citación
-    citation = ("<b>Citar como:</b> Acevedo, C. C., & Diaz-Pulido, A. (2025). Gestión de datos de fototrampeo (v1.0.0) [Software]. "
-                "Red OTUS, Instituto de Investigación de Recursos Biológicos Alexander von Humboldt. Publicado el 7 de septiembre de 2025.")
-    footer_txt = QLabel(citation)
+    full_citation = (
+        "Acevedo, C. C., & Diaz-Pulido, A. (2026). WI2CamtrapDP: conversión de datos "
+        "al estándar abierto impulsado por Biodiversity Information Standards (TDWG) "
+        "para el intercambio y archivo justo (FAIR) de datos de cámaras trampa Camera "
+        "Trap Data Package (Camtrap DP) para proyectos de Wildlife Insights. [Segundo "
+        "módulo del aplicativo CamTrapFlow]. En: Acevedo, C. C., & Diaz-Pulido, A. "
+        "(2026). CamTrapFlow (CTF) Herramienta de trabajo de escritorio, abierto y "
+        "reproducible, para procesar y analizar datos de biodiversidad obtenidos por "
+        "fototrampeo (v1.1.0) [Software]. Red OTUS, Instituto de Investigación de "
+        "Recursos Biológicos Alexander von Humboldt."
+    )
+    citation_html = full_citation.replace(
+        "WI2CamtrapDP: conversión de datos al estándar abierto impulsado por Biodiversity "
+        "Information Standards (TDWG) para el intercambio y archivo justo (FAIR) de datos "
+        "de cámaras trampa Camera Trap Data Package (Camtrap DP) para proyectos de "
+        "Wildlife Insights.",
+        "<i>WI2CamtrapDP: conversión de datos al estándar abierto impulsado por Biodiversity "
+        "Information Standards (TDWG) para el intercambio y archivo justo (FAIR) de datos "
+        "de cámaras trampa <b>Camera Trap Data Package</b> (Camtrap DP) para proyectos de "
+        "Wildlife Insights</i>.",
+    )
+    footer_txt = QLabel(f"<b>Cita sugerida:</b> {citation_html}")
+    footer_txt.setObjectName("footerText")
+    footer_txt.setToolTip(full_citation)
     footer_txt.setStyleSheet("color:#666; font-size:11px;")
     footer_txt.setWordWrap(True)
-    footer_txt.setAlignment(Qt.AlignCenter)
+    footer_txt.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     footer_txt.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
-    fb.addWidget(footer_txt); fb.addSpacing(8); fb.setStretchFactor(logo_lbl, 0); fb.setStretch(fb.indexOf(footer_txt), 1)
+    fb.addWidget(footer_txt)
+
+    copy_citation_btn = QPushButton("Copiar cita")
+    copy_citation_btn.setObjectName("citationButton")
+    copy_citation_btn.setToolTip("Copiar la cita sugerida al portapapeles")
+    copy_citation_btn.setAccessibleName("Copiar cita sugerida")
+
+    def copy_citation():
+        QtWidgets.QApplication.clipboard().setText(full_citation)
+        copy_citation_btn.setText("Cita copiada")
+        QtCore.QTimer.singleShot(1800, lambda: copy_citation_btn.setText("Copiar cita"))
+
+    copy_citation_btn.clicked.connect(copy_citation)
+    copy_citation_btn.setStyleSheet(
+        "QPushButton { color:#164E63; background:transparent; border:1px solid #8FB5C1; "
+        "border-radius:5px; padding:5px 9px; font-size:11px; } "
+        "QPushButton:hover { background:#E8F3F6; }"
+    )
+    fb.addWidget(copy_citation_btn, 0, Qt.AlignVCenter)
+    fb.addSpacing(8)
+    fb.setStretchFactor(logo_lbl, 0)
+    fb.setStretch(fb.indexOf(footer_txt), 1)
+    # Sin altura máxima: con escalas de 150 % la cita ocupa más líneas y debe verse completa.
     if root_layout is not None: root_layout.addWidget(footer)
 
     # Zonas horarias
@@ -652,156 +668,195 @@ def main():
             w.cbTimezone.addItem(txt, tzid)
         idx = max(0, w.cbTimezone.findData("America/Bogota"))
         w.cbTimezone.setCurrentIndex(idx)
-
-    # Checks por defecto
-    try:
-        import frictionless as _fr
-        ver = getattr(_fr, "__version__", None)
-    except Exception:
-        ver = None
-    if hasattr(w, "chkValidate"):   w.chkValidate.setChecked(True);   w.chkValidate.setText(f"🔍 Validar con Frictionless{f' (v{ver})' if ver else ''}")
-    if hasattr(w, "chkMakeZip"):    w.chkMakeZip.setChecked(True);    w.chkMakeZip.setText("📦 Crear ZIP final (incluye fecha-hora)")
-    if hasattr(w, "chkOpenFolder"): w.chkOpenFolder.setChecked(True); w.chkOpenFolder.setText("📂 Abrir carpeta al terminar")
-    if hasattr(w, "chkOverwrite"):  w.chkOverwrite.setChecked(True);  w.chkOverwrite.setText("♻️ Sobrescribir si existe")
+        w._timezone_wheel_filter = ClosedComboWheelFilter(w.cbTimezone)
+        w.cbTimezone._wheel_filter = w._timezone_wheel_filter
+        w.cbTimezone.installEventFilter(w._timezone_wheel_filter)
 
     # Salida fija a carpeta del ZIP
-    if hasattr(w, "btnOut"): w.btnOut.setVisible(False); w.btnOut.setEnabled(False)
     if hasattr(w, "leOut"):
         w.leOut.setReadOnly(True)
         w.leOut.setPlaceholderText("Se usará la misma carpeta del ZIP")
         w.leOut.clear()
 
-    # ========================================================================
-    # CONFIGURACIÓN DE BOTONES DE RESULTADOS
-    # ========================================================================
-    # Ocultar botón de log (funcionalidad no utilizada)
-    if hasattr(w, "btnOpenLog"):
-        w.btnOpenLog.setVisible(False)
-        w.btnOpenLog.setEnabled(False)
-    
+    if hasattr(w, "groupInput"): w.groupInput.setTitle("Preparar conversión")
+    if hasattr(w, "groupRun"): w.groupRun.setTitle("Procesamiento")
+    if hasattr(w, "groupResults"): w.groupResults.setTitle("Archivos generados")
+    if hasattr(w, "lblInputZip"): w.lblInputZip.setText("Proyecto de Wildlife Insights:")
+    if hasattr(w, "btnZip"):
+        w.btnZip.setText("Seleccionar archivo ZIP…")
+        w.btnZip.setToolTip("Seleccione el ZIP exportado desde un único proyecto de Wildlife Insights.")
+    if hasattr(w, "btnProcess"):
+        w.btnProcess.setText("Iniciar conversión")
+        w.btnProcess.setProperty("role", "primary")
+        w.btnProcess.setEnabled(False)
+    if hasattr(w, "btnClear"): w.btnClear.setText("Preparar nueva conversión")
+    if hasattr(w, "groupInput"): w.groupInput.setMaximumHeight(150)
+    if hasattr(w, "groupRun"): w.groupRun.setMaximumHeight(125)
+
+    # Acciones sobre los resultados
     # Deshabilitar botón de limpiar inicialmente
     if hasattr(w, "btnClear"):
         w.btnClear.setEnabled(False)
     
-    # Ocultar botones de apertura de resultados (se habilitan después del procesamiento)
+    # Las acciones de resultados aparecen cuando existe una salida válida.
     for bn in ["btnOpenOut", "btnOpenDatapackage"]:
         if hasattr(w, bn):
             getattr(w, bn).setEnabled(False)
-            getattr(w, bn).setVisible(False)
+            getattr(w, bn).setVisible(True)
+    if hasattr(w, "btnOpenOut"): w.btnOpenOut.setText("Abrir carpeta de resultados")
+    if hasattr(w, "btnOpenDatapackage"): w.btnOpenDatapackage.setText("Abrir metadatos (datapackage.json)")
+    if hasattr(w, "groupResults"): w.groupResults.setVisible(False)
 
-    # ========================================================================
-    # REORGANIZACIÓN DE LAYOUT: OPCIONES EN FILA HORIZONTAL
-    # ========================================================================
-    def _remove_from_layout(widget):
-        """
-        Remueve un widget del layout y lo destruye.
-        
-        Args:
-            widget: Widget a remover
-        """
-        if not widget:
-            return
-        parent = widget.parentWidget()
-        lay = parent.layout() if parent else None
-        if lay:
-            lay.removeWidget(widget)
-        widget.setParent(None)
-        widget.deleteLater()
+    for label_name in ("lblDeploymentsPath", "lblMediaPath", "lblObservationsPath",
+                       "lblDatapackagePath", "lblZipPath"):
+        if hasattr(w, label_name):
+            label = getattr(w, label_name)
+            label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            label.setWordWrap(False)
+            label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
 
-    # Reorganizar checkboxes de opciones en una sola fila
-    if hasattr(w, "groupOptions") and w.groupOptions.layout():
-        grid = w.groupOptions.layout()
-        
-        # Remover checkbox de log si existe (funcionalidad legacy)
-        if hasattr(w, "chkSaveLog"):
-            _remove_from_layout(w.chkSaveLog)
-            delattr(w, "chkSaveLog")
-        
-        # Remover spacers existentes
-        for i in reversed(range(grid.count())):
-            if grid.itemAt(i) and grid.itemAt(i).spacerItem() is not None:
-                grid.takeAt(i)
-        
-        # Agregar checkboxes en fila horizontal
-        col = 0
-        for name in ("chkValidate", "chkMakeZip", "chkOpenFolder", "chkOverwrite"):
-            if hasattr(w, name):
-                grid.addWidget(getattr(w, name), 0, col, 1, 1)
-                grid.setColumnStretch(col, 1)
-                col += 1
-        
-        # Ajustar espaciado y márgenes
-        grid.setHorizontalSpacing(12)
-        grid.setContentsMargins(8, 8, 8, 8)
-
-    # ========================================================================
-    # CONFIGURACIÓN DE BOTONES DE EJECUCIÓN
-    # ========================================================================
-    # Agregar botón de plantilla de correo en sección de ejecución
+    # Controles de ejecución
     if hasattr(w, "groupRun") and w.groupRun.layout():
         run_grid = w.groupRun.layout()
+
+        if not hasattr(w, "btnCancel"):
+            w.btnCancel = QPushButton("Cancelar conversión", w.groupRun)
+            w.btnCancel.setObjectName("btnCancel")
+        w.btnCancel.setEnabled(False)
+        w.btnCancel.setProperty("role", "danger")
         
-        # Crear botón de plantilla si no existe
-        if not hasattr(w, "btnEmailTemplate"):
-            w.btnEmailTemplate = QPushButton("Plantilla de correo", w.groupRun)
-            w.btnEmailTemplate.setObjectName("btnEmailTemplate")
-        w.btnEmailTemplate.setEnabled(False)  # Deshabilitado inicialmente
-        
-        # Reorganizar botones en fila horizontal
         if hasattr(w, "btnProcess"):
             run_grid.addWidget(w.btnProcess, 0, 0, 1, 1)
-        run_grid.addWidget(w.btnEmailTemplate, 0, 1, 1, 1)
+        run_grid.addWidget(w.btnCancel, 0, 1, 1, 1)
         if hasattr(w, "btnClear"):
             run_grid.addWidget(w.btnClear, 0, 2, 1, 1)
-        
-        # Configurar stretch factors para distribución uniforme
+
         for c in range(3):
             run_grid.setColumnStretch(c, 1)
-        
-        # Ajustar espaciado y márgenes
         run_grid.setHorizontalSpacing(12)
         run_grid.setContentsMargins(8, 8, 8, 8)
-        
-        # Asegurar que la barra de progreso ocupe todo el ancho
         if hasattr(w, "progressBar"):
             run_grid.addWidget(w.progressBar, 1, 0, 1, 3)
             w.progressBar.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
 
-    # ========================================================================
-    # INICIALIZACIÓN DE ESTADO INTERNO
-    # ========================================================================
-    # Variables para manejo de hilo de procesamiento y resultados
+    # La plantilla pertenece a las acciones del paquete ya generado.
+    if hasattr(w, "groupResults") and w.groupResults.layout():
+        results_grid = w.groupResults.layout()
+        for row, label_name in enumerate((
+            "lblDeploymentsPath",
+            "lblMediaPath",
+            "lblObservationsPath",
+            "lblDatapackagePath",
+            "lblZipPath",
+        )):
+            if hasattr(w, label_name):
+                results_grid.addWidget(getattr(w, label_name), row, 1, 1, 2)
+        if hasattr(w, "lblValidateResult"):
+            results_grid.addWidget(w.lblValidateResult, 6, 1, 1, 2)
+        w.btnEmailTemplate = QPushButton("Preparar correo de publicación", w.groupResults)
+        w.btnEmailTemplate.setObjectName("btnEmailTemplate")
+        w.btnEmailTemplate.setProperty("role", "primary")
+        w.btnEmailTemplate.setEnabled(False)
+        results_grid.addWidget(w.btnEmailTemplate, 7, 2, 1, 1)
+        for column in range(3):
+            results_grid.setColumnStretch(column, 1)
+
+    # Orden de lectura: preparación, ejecución, seguimiento y resultados.
+    if root_layout is not None and hasattr(w, "groupRun"):
+        for section in (getattr(w, "groupLog", None), getattr(w, "groupResults", None)):
+            if section is not None:
+                root_layout.removeWidget(section)
+        insertion_index = root_layout.indexOf(w.groupRun) + 1
+        if hasattr(w, "groupLog"):
+            root_layout.insertWidget(insertion_index, w.groupLog, 1)
+            insertion_index += 1
+        if hasattr(w, "groupResults"):
+            root_layout.insertWidget(insertion_index, w.groupResults)
+
+    # Estado del hilo de conversión y sus resultados
     w._thread = None              # QThread para procesamiento asíncrono
     w._worker = None              # Worker que ejecuta el pipeline
     w._last_work_dir = ""         # Último directorio de salida generado
     w._last_validation = ""       # Estado de validación: "OK" | "Con errores" | ""
+    w._last_log_message = ""      # Evita duplicados consecutivos del procesador
 
-    # ========================================================================
-    # FUNCIONES HELPER: LOGGING Y GESTIÓN DE ESTADO
-    # ========================================================================
+    # Seguimiento y estado visual
     def append_log(level: str, message: str):
-        """
-        Agrega un mensaje al sistema de seguimiento (tabla y consola).
-        
-        Args:
-            level: Nivel del mensaje ("ERROR", "WARN", "OK", "INFO")
-            message: Contenido del mensaje
-        """
+        """Agrega un evento claro y no redundante al seguimiento visual."""
+        message = str(message).strip()
+        for prefix in ("[INFO]", "[WARN]", "[WARNING]", "[ERROR]", "[OK]"):
+            if message.upper().startswith(prefix):
+                message = message[len(prefix):].strip()
+                break
+        message = message.lstrip("→✅⚠️❌🔄 ").strip()
+
+        replacements = {
+            "Iniciando procesamiento…": "Conversión iniciada. Preparando los datos del proyecto.",
+            "Iniciando procesamiento...": "Conversión iniciada. Preparando los datos del proyecto.",
+            "Proceso completado.": "Conversión finalizada correctamente.",
+            "Datapackage válido (Frictionless).": (
+                "Validación Frictionless aprobada: la estructura del paquete es válida."
+            ),
+            "Coberturas espacial, temporal y taxonómica verificadas.": (
+                "Coberturas espacial, temporal y taxonómica verificadas."
+            ),
+        }
+        message = replacements.get(message, message)
+        if message.startswith("Escrito:"):
+            generated_path = Path(message.partition(":")[2].strip())
+            message = f"Archivo generado: {generated_path.name}."
+        elif message.startswith("ZIP final:"):
+            generated_path = Path(message.partition(":")[2].strip())
+            message = f"Paquete ZIP final generado: {generated_path.name}."
+
+        if not message or message == w._last_log_message:
+            return
+        w._last_log_message = message
         ts = _now()
         emoji = _emoji_for(level)
-        
-        # Agregar fila a la tabla de resumen
+        level_labels = {
+            "ERROR": "Error",
+            "WARN": "Atención",
+            "OK": "Completado",
+            "INFO": "Información",
+        }
+        level_colors = {
+            "ERROR": QColor("#b42318"),
+            "WARN": QColor("#9a6700"),
+            "OK": QColor("#067647"),
+            "INFO": QColor("#175cd3"),
+        }
+
         if hasattr(w, "logTable"):
             row = w.logTable.rowCount(); w.logTable.insertRow(row)
-            for col, val in enumerate([ts, f"{emoji} {level}", message]):
+            values = [ts, f"{emoji} {level_labels.get(level, 'Información')}", message]
+            for col, val in enumerate(values):
                 it = QTableWidgetItem(val)
                 if col == 1:
-                    if level == "ERROR": it.setForeground(Qt.red)
-                    elif level == "WARN": it.setForeground(Qt.darkYellow)
-                    elif level == "OK": it.setForeground(Qt.darkGreen)
+                    it.setForeground(level_colors.get(level, level_colors["INFO"]))
+                    font = it.font(); font.setBold(True); it.setFont(font)
                 it.setToolTip(val); w.logTable.setItem(row, col, it)
+            w.logTable.resizeRowToContents(row)
+            w.logTable.setRowHeight(row, max(30, min(62, w.logTable.rowHeight(row))))
             w.logTable.scrollToBottom()
-        if hasattr(w, "logConsole"): w.logConsole.appendPlainText(f"{ts} | {emoji} {level} | {message}")
+
+    def set_status(kind: str, title: str, detail: str):
+        """Actualiza la tarjeta de estado principal con semántica visual consistente."""
+        colors = {
+            "idle": "#78909c",
+            "ready": "#267c95",
+            "running": "#267c95",
+            "success": "#2f855a",
+            "warning": "#b7791f",
+            "error": "#c0392b",
+        }
+        status_title.setText(title)
+        status_detail.setText(detail)
+        color = colors.get(kind, colors["idle"])
+        status_card.setStyleSheet(
+            f"QFrame#statusCard {{ background: #ffffff; border: 1px solid #d7e1e5; "
+            f"border-left: 4px solid {color}; border-radius: 10px; }}"
+        )
 
     def set_busy(busy: bool):
         if hasattr(w, "progressBar"): w.progressBar.setRange(0, 0 if busy else 100)
@@ -867,67 +922,94 @@ def main():
         if hasattr(w, "btnEmailTemplate"):
             w.btnEmailTemplate.setEnabled(bool(has_dp))
 
-    # ===== Acciones UI =====
+    # Acciones de la interfaz
+    documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+    zip_directory = Path(documents) if documents and Path(documents).is_dir() else Path.home()
+
     def choose_zip():
+        nonlocal zip_directory
         path, _ = QFileDialog.getOpenFileName(
             w, "Seleccionar ZIP exportado de Wildlife Insights",
-            str(Path.home()), "Archivos ZIP (*.zip)"
+            str(zip_directory if zip_directory.is_dir() else Path.home()), "Archivos ZIP (*.zip)"
         )
         if path:
-            w.leZip.setText(path)
-            out_dir = str(Path(path).resolve().parent)
+            zip_directory = Path(path).parent
+            try:
+                images_files = _detect_initiative_zip(Path(path))
+            except Exception as exc:
+                message = f"No fue posible inspeccionar el archivo seleccionado:\n{exc}"
+                QMessageBox.warning(w, "ZIP no válido", message)
+                set_status("error", "No se pudo leer el ZIP", "Seleccione una exportación válida de Wildlife Insights.")
+                return
+            if images_files != 1:
+                if images_files > 1:
+                    message = (
+                        f"El ZIP contiene {images_files} archivos 'images_*.csv' y corresponde a una "
+                        "iniciativa. Seleccione la exportación de un único proyecto de Wildlife Insights."
+                    )
+                    title = "Se requiere una exportación de proyecto"
+                else:
+                    message = (
+                        "El ZIP no contiene un archivo 'images_*.csv'. Seleccione una exportación "
+                        "válida de un proyecto de Wildlife Insights."
+                    )
+                    title = "El ZIP no corresponde a un proyecto válido"
+                QMessageBox.warning(w, title, message)
+                append_log("WARN", message)
+                set_status("warning", "Entrada no compatible", message)
+                return
+            normalized_path = str(Path(path).resolve())
+            w.leZip.setText(normalized_path)
+            out_dir = str(Path(normalized_path).parent)
             if hasattr(w, "leOut"): w.leOut.setText(out_dir)
-            append_log("INFO", f"Seleccionado: {path}")
+            append_log("INFO", f"Proyecto seleccionado: {Path(normalized_path).name}.")
             if hasattr(w, "btnProcess"): w.btnProcess.setEnabled(True)
+            if hasattr(w, "groupResults"): w.groupResults.setVisible(False)
+            set_status(
+                "ready",
+                "Proyecto listo para procesar",
+                f"Archivo seleccionado: {Path(path).name}. Puede iniciar la conversión.",
+            )
             enable_result_buttons(False, False, None)
             update_email_button_state(None)
 
     def _set_path_label(lbl_name: str, path_obj):
-        """Escribe una ruta candidata en el label (o vacío si no aplica), sin 'None\\...'.
-        Acepta Path o str; ignora None."""
+        """Muestra una ruta de salida o deja vacía su etiqueta."""
         if hasattr(w, lbl_name):
             txt = ""
             if path_obj is not None:
                 try:
-                    txt = str(Path(path_obj))
+                    txt = str(Path(path_obj).resolve())
                 except Exception:
                     txt = ""
-            getattr(w, lbl_name).setText(txt)
+            label = getattr(w, lbl_name)
+            label.setText(txt)
+            label.setToolTip(txt)
 
     def _open_email_template_dialog(parent):
         """Diálogo de plantilla de correo (rellena desde datapackage.json)."""
         dp_path = ""
         
-        # Estrategia 1: desde lblDatapackagePath
+        # Prioriza la ruta que devolvió la conversión.
         if hasattr(parent, "lblDatapackagePath") and parent.lblDatapackagePath.text().strip():
             dp_path = parent.lblDatapackagePath.text().strip()
-            print(f"DEBUG: Intentando desde lblDatapackagePath: {dp_path}")
         
-        # Estrategia 2: desde _last_work_dir
         if not dp_path and getattr(parent, "_last_work_dir", ""):
             cand = Path(parent._last_work_dir) / "output" / "datapackage.json"
             if cand.exists(): 
                 dp_path = str(cand)
-                print(f"DEBUG: Encontrado en _last_work_dir: {dp_path}")
-            else:
-                print(f"DEBUG: No existe en _last_work_dir: {cand}")
         
-        # Estrategia 3: buscar en directorio actual/reciente (fallback adicional)
+        # Como respaldo, busca el resultado más reciente junto al ZIP.
         if not dp_path:
-            # Buscar en el directorio de salida configurado
             if hasattr(parent, "leOut") and parent.leOut.text().strip():
                 out_dir = Path(parent.leOut.text().strip())
-                # Buscar directorios que empiecen con "WI2CamtrapDP_"
                 potential_dirs = list(out_dir.glob("WI2CamtrapDP_*"))
                 if potential_dirs:
-                    # Tomar el más reciente
                     latest_dir = max(potential_dirs, key=lambda x: x.stat().st_mtime)
                     cand = latest_dir / "output" / "datapackage.json"
                     if cand.exists():
                         dp_path = str(cand)
-                        print(f"DEBUG: Encontrado por búsqueda en output dir: {dp_path}")
         
-        # Verificación final
         if not dp_path or not Path(dp_path).exists():
             error_msg = f"No se encontró el archivo datapackage.json."
             if dp_path:
@@ -944,46 +1026,45 @@ def main():
             QMessageBox.warning(parent, "Error", f"No se pudo leer datapackage.json:\n{e}")
             return
 
-        def g(key, default=""):
-            v = dp.get(key, default)
-            return "" if v is None else str(v).strip()
+        work_dir = Path(parent._last_work_dir) if getattr(parent, "_last_work_dir", "") else None
+        cuerpo = _build_publication_email(dp, Path(dp_path), work_dir)
 
-        org   = g("organization", g("title", "")) or "(organización)"
-        name  = g("mainContributorName", "")
-        email = g("mainContributorEmail", "")
-        desc  = g("description", g("title", "")) or "(descripción breve del conjunto de datos)"
-
-        asunto = f"Publicación datos Cámaras Trampa – {org}"
-        cuerpo = (
-            "Para: sib@humboldt.org.co\n\n"
-            f"Asunto: {asunto}\n\n"
-            "Apreciado equipo SIB Colombia,\n\n"
-            f"Mi nombre es {name or '(tu nombre)'}, de {org}. "
-            "Solicito apoyo para publicar un conjunto de datos de cámaras trampa que preparé y validé con WI2CamtrapDP (formato Camtrap-DP).\n\n"
-            f"Descripción del conjunto de datos: {desc}\n\n"
-            "Adjunto el paquete Camtrap-DP (ZIP) que incluye:\n"
-            "• deployments.csv\n"
-            "• media.csv\n"
-            "• observations.csv\n"
-            "• datapackage.json\n\n"
-            "Quedo atento(a) a comentarios o ajustes necesarios para continuar con la publicación.\n\n"
-            "Cordial saludo,\n"
-            f"{name or ''}\n{org}\n{('Correo: ' + email) if email else ''}\n"
-        )
-
-        dlg = QDialog(parent); dlg.setWindowTitle("Modelo de correo electrónico recomendado"); dlg.setModal(True)
-        lay = QVBoxLayout(dlg); lay.addWidget(QLabel("<b>Modelo de correo electrónico recomendado:</b>"))
-        txt = QTextEdit(dlg); txt.setReadOnly(True); txt.setPlainText(cuerpo); txt.setMinimumSize(600, 380); lay.addWidget(txt)
+        dlg = QDialog(parent); dlg.setWindowTitle("Correo para solicitar publicación al SiB Colombia"); dlg.setModal(True)
+        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)  # sin botón «?»
+        lay = QVBoxLayout(dlg); lay.addWidget(QLabel("<b>Plantilla de correo para revisión y publicación:</b>"))
+        txt = QTextEdit(dlg); txt.setReadOnly(True); txt.setPlainText(cuerpo); txt.setMinimumSize(560, 260); lay.addWidget(txt)
         btns = QDialogButtonBox(dlg); btnCopiar = btns.addButton("Copiar al portapapeles", QDialogButtonBox.ActionRole)
-        btnCerrar = btns.addButton(QDialogButtonBox.Close); lay.addWidget(btns)
+        btnCerrar = btns.addButton(QDialogButtonBox.Close); btnCerrar.setText("Cerrar"); lay.addWidget(btns)
         btnCopiar.clicked.connect(lambda: (QtWidgets.QApplication.clipboard().setText(txt.toPlainText()),
                                            QMessageBox.information(dlg, "Copiado", "La plantilla se copió al portapapeles.")))
         btnCerrar.clicked.connect(dlg.accept)
+        # Tamaño inicial dentro del área visible: en portátiles con escala de 150 %
+        # los botones «Copiar» y «Cerrar» deben quedar sobre la barra de tareas.
+        area = (parent.screen() or QtWidgets.QApplication.primaryScreen()).availableGeometry()
+        dlg.resize(min(820, int(area.width() * 0.9)), min(640, int(area.height() * 0.88)))
         dlg.exec_()
 
     # Conexiones
     if hasattr(w, "btnZip"): w.btnZip.clicked.connect(choose_zip)
     if hasattr(w, "btnEmailTemplate"): w.btnEmailTemplate.clicked.connect(lambda: _open_email_template_dialog(w))
+
+    def open_result(label_name: str, open_parent: bool = False):
+        """Abre un resultado existente o informa claramente si ya no está disponible."""
+        text_value = getattr(w, label_name).text().strip() if hasattr(w, label_name) else ""
+        path = Path(text_value) if text_value else None
+        target = path.parent if path and open_parent else path
+        if target is None or not target.exists():
+            QMessageBox.information(w, "Resultado no disponible", "El resultado seleccionado no existe en disco.")
+            return
+        try:
+            os.startfile(str(target))
+        except OSError as exc:
+            QMessageBox.warning(w, "No fue posible abrir el resultado", str(exc))
+
+    if hasattr(w, "btnOpenOut"):
+        w.btnOpenOut.clicked.connect(lambda: open_result("lblDatapackagePath", open_parent=True))
+    if hasattr(w, "btnOpenDatapackage"):
+        w.btnOpenDatapackage.clicked.connect(lambda: open_result("lblDatapackagePath"))
 
     # Limpiar
     def clear_ui():
@@ -992,13 +1073,18 @@ def main():
             try: running = w._thread.isRunning()
             except RuntimeError: running = False
         if running:
-            QMessageBox.information(w, "En ejecución", "Espera a que termine para limpiar."); return
+            QMessageBox.information(
+                w,
+                "Conversión en curso",
+                "Espere a que finalice la conversión antes de preparar una nueva.",
+            )
+            return
         for name in ["leZip","leOut","lblStatus","lblDeploymentsPath","lblMediaPath",
-                     "lblObservationsPath","lblDatapackagePath","lblZipPath","lblLogPath","lblValidateResult"]:
+                     "lblObservationsPath","lblDatapackagePath","lblZipPath","lblValidateResult"]:
             if hasattr(w, name):
                 obj = getattr(w, name); (obj.clear() if hasattr(obj,"clear") else obj.setText(""))
-        if hasattr(w,"logConsole"): w.logConsole.clear()
         if hasattr(w,"logTable"):   w.logTable.setRowCount(0)
+        w._last_log_message = ""
         if hasattr(w,"progressBar"): 
             w.progressBar.setValue(0)
             w.progressBar.setRange(0,100)
@@ -1007,6 +1093,13 @@ def main():
             w.lblStatus.setStyleSheet("")  # Restaurar estilo por defecto
         if hasattr(w,"btnProcess"): w.btnProcess.setEnabled(bool(getattr(w,"leZip",None) and w.leZip.text().strip()))
         if hasattr(w,"btnClear"):   w.btnClear.setEnabled(False)
+        if hasattr(w,"btnCancel"):  w.btnCancel.setEnabled(False)
+        if hasattr(w,"groupResults"): w.groupResults.setVisible(False)
+        set_status(
+            "idle",
+            "Listo para comenzar",
+            "Seleccione una exportación ZIP de un proyecto de Wildlife Insights.",
+        )
         update_email_button_state(None)
         enable_result_buttons(False, False, None)
         w._last_work_dir = ""
@@ -1018,15 +1111,30 @@ def main():
     def on_process():
         zip_txt = w.leZip.text().strip() if hasattr(w, "leZip") else ""
         if not zip_txt or not Path(zip_txt).exists():
-            QMessageBox.warning(w, "Falta ZIP", "Selecciona un archivo .zip válido."); return
+            QMessageBox.warning(
+                w,
+                "Archivo no seleccionado",
+                "Seleccione un archivo ZIP válido exportado desde Wildlife Insights.",
+            )
+            return
         try: images_files = _detect_initiative_zip(Path(zip_txt))
         except Exception as e:
-            QMessageBox.warning(w, "ZIP inválido", f"No se pudo inspeccionar el ZIP:\n{e}"); return
+            QMessageBox.warning(
+                w,
+                "Archivo ZIP no válido",
+                f"No fue posible revisar el contenido del archivo ZIP:\n{e}",
+            )
+            return
         if images_files > 1:
-            msg = (f"Se detectaron {images_files} archivos 'images_*.csv'. Parece una exportación de una INICIATIVA. "
-                   "Esta utilidad solo procesa PROYECTOS.")
-            append_log("WARN", msg); QMessageBox.warning(w, "No soportado (Iniciativa)", msg)
-            if hasattr(w,"lblStatus"): w.lblStatus.setText("Cancelado")
+            msg = (
+                f"El ZIP contiene {images_files} archivos 'images_*.csv', por lo que corresponde "
+                "a una exportación de iniciativa de Wildlife Insights. WI2CamtrapDP procesa "
+                "únicamente exportaciones de un solo proyecto. Seleccione un ZIP válido de proyecto."
+            )
+            append_log("WARN", msg)
+            QMessageBox.warning(w, "Se requiere una exportación de proyecto", msg)
+            if hasattr(w,"lblStatus"): w.lblStatus.setText("Entrada no compatible")
+            set_status("warning", "El ZIP corresponde a una iniciativa", msg)
             set_busy(False); enable_result_buttons(False, False, None); update_email_button_state(None); return
 
         out_dir = str(Path(zip_txt).resolve().parent)
@@ -1034,37 +1142,69 @@ def main():
 
         options = {
             "timezone_hint": (w.cbTimezone.currentData() if hasattr(w, "cbTimezone") else "America/Bogota"),
-            "validate": (w.chkValidate.isChecked() if hasattr(w, "chkValidate") else True),
-            "make_zip": (w.chkMakeZip.isChecked() if hasattr(w, "chkMakeZip") else True),
-            "open_folder": (w.chkOpenFolder.isChecked() if hasattr(w, "chkOpenFolder") else False),
-            "overwrite": (w.chkOverwrite.isChecked() if hasattr(w, "chkOverwrite") else False),
+            "validate": True,
+            "make_zip": True,
+            "open_folder": True,
+            "overwrite": True,
         }
 
         if hasattr(w, "lblStatus"): 
             w.lblStatus.setText("🔄 Procesando…")
             w.lblStatus.setStyleSheet("")  # Restaurar estilo por defecto
+        if hasattr(w, "groupResults"): w.groupResults.setVisible(False)
+        set_status(
+            "running",
+            "Conversión en curso",
+            "La herramienta está verificando y transformando los datos del proyecto.",
+        )
         reset_progress_bar_style()
         set_busy(True)
         if hasattr(w,"btnProcess"): w.btnProcess.setEnabled(False)
         if hasattr(w,"btnClear"):   w.btnClear.setEnabled(False)
+        if hasattr(w,"btnCancel"):  w.btnCancel.setEnabled(True)
         update_email_button_state(None)
-        if hasattr(w,"logConsole"): w.logConsole.clear()
         if hasattr(w,"logTable"):   w.logTable.setRowCount(0)
+        w._last_log_message = ""
         if hasattr(w, "lblValidateResult"): w.lblValidateResult.setText("")
-        append_log("INFO", "→ Procesando…")
+        append_log("INFO", "Conversión iniciada. Preparando los datos del proyecto.")
         enable_result_buttons(False, False, None)
 
         th = QThread(); worker = Worker(Path(zip_txt), Path(out_dir), options); worker.moveToThread(th)
         w._thread, w._worker = th, worker
         th.started.connect(worker.run)
 
+        def on_cancel():
+            if w._worker is None:
+                return
+            w._worker.cancel()
+            if hasattr(w, "btnCancel"):
+                w.btnCancel.setEnabled(False)
+                w.btnCancel.setText("Cancelando…")
+            if hasattr(w, "lblStatus"):
+                w.lblStatus.setText("Cancelando de forma segura…")
+            set_status(
+                "warning",
+                "Cancelando de forma segura",
+                "Espere mientras se detiene el proceso y se eliminan los resultados parciales.",
+            )
+            append_log("INFO", "Solicitud de cancelación recibida; se eliminarán los resultados parciales.")
+
+        try:
+            w.btnCancel.clicked.disconnect()
+        except TypeError:
+            pass
+        w.btnCancel.clicked.connect(on_cancel)
+
         def on_progress(pct: int, msg: str):
             if msg:
                 append_log(_level_from_msg(msg), msg)
                 low = msg.lower()
                 low_norm = low.replace("ó","o").replace("á","a")
-                if ("validación:" in low) or ("validacion:" in low_norm):
+                if (("validación:" in low) or ("validacion:" in low_norm)
+                        or ("frictionless" in low_norm and "válido" in low)):
                     w._last_validation = "OK" if (" ok" in low or " ok" in low_norm) else "Con errores"
+                    if "frictionless" in low_norm and ("válido" in low or "valido" in low_norm):
+                        w._last_validation = "Aprobada (Frictionless)"
                     if hasattr(w, "lblValidateResult"):
                         w.lblValidateResult.setText(w._last_validation)
 
@@ -1075,10 +1215,7 @@ def main():
         from typing import Optional
 
         def _find_best_workdir(base_dir: Path, job_name: str) -> Optional[Path]:
-            """
-            Busca la carpeta más reciente tipo WI2CamtrapDP_<job_name>[_N]
-            dentro de base_dir. Devuelve None si no hay coincidencias.
-            """
+            """Busca la carpeta de resultados más reciente del trabajo, incluidos los sufijos numéricos."""
             patt = f"WI2CamtrapDP_{job_name}"
             cands = []
             try:
@@ -1092,50 +1229,106 @@ def main():
 
 
         def on_finished(ok: bool, work_dir: str, message: str):
-            # 0) Estado visual mejorado
             set_busy(False)
+            if hasattr(w, "btnCancel"):
+                w.btnCancel.setEnabled(False)
+                w.btnCancel.setText("Cancelar conversión")
+
+            was_cancelled = "procesamiento cancelado por el usuario" in message.lower()
+
+            if was_cancelled:
+                append_log("INFO", message)
+                if hasattr(w, "lblStatus"):
+                    w.lblStatus.setText("Procesamiento cancelado")
+                    w.lblStatus.setStyleSheet("color: #8a5a00; font-weight: bold;")
+                if hasattr(w, "progressBar"):
+                    w.progressBar.setRange(0, 100)
+                    w.progressBar.setStyleSheet("")
+                if hasattr(w, "groupResults"):
+                    w.groupResults.setVisible(False)
+                set_status(
+                    "warning",
+                    "Procesamiento cancelado",
+                    "No se generaron archivos de salida. Seleccione «Preparar nueva conversión» para comenzar de nuevo.",
+                )
+                for nm in ("lblDeploymentsPath", "lblMediaPath", "lblObservationsPath",
+                           "lblDatapackagePath", "lblZipPath"):
+                    if hasattr(w, nm):
+                        getattr(w, nm).setText("")
+                w._last_work_dir = ""
+                enable_result_buttons(False, False, None)
+                update_email_button_state(None)
+                if hasattr(w, "btnProcess"):
+                    w.btnProcess.setEnabled(False)
+                if hasattr(w, "btnClear"):
+                    w.btnClear.setEnabled(True)
+                return
             
             if ok:
-                # Proceso exitoso: barra verde y mensaje claro
                 append_log("OK", message)
-                append_log("INFO", "✅ Revise la sección 'Resultados' para acceder a los archivos generados.")
+                append_log("INFO", "Los archivos generados están disponibles en la sección final.")
                 if hasattr(w, "lblStatus"): 
                     w.lblStatus.setText("✅ Proceso completado con éxito")
                     w.lblStatus.setStyleSheet("")
                 set_progress_bar_success_state()
+                if hasattr(w, "groupResults"): w.groupResults.setVisible(True)
+                set_status(
+                    "success",
+                    "Conversión completada",
+                    "Los archivos Camtrap-DP fueron generados correctamente y están listos para revisión.",
+                )
             else:
-                # Proceso con errores: barra roja y mensaje con instrucciones
-                append_log("ERROR", message)
+                taxonomy_error = "no cv result" in message.lower()
+                if taxonomy_error:
+                    append_log(
+                        "ERROR",
+                        "Conversión detenida: revise el archivo, las columnas y las filas CSV "
+                        "indicadas en los eventos anteriores.",
+                    )
+                else:
+                    append_log("ERROR", message)
                 if hasattr(w, "lblStatus"): 
-                    w.lblStatus.setText("❌ Ejecución detenida por errores - Requiere revisión")
+                    w.lblStatus.setText("❌ Conversión detenida — requiere revisión")
                     w.lblStatus.setStyleSheet("color: #c0392b; font-weight: bold;")
                 set_progress_bar_error_state()
-                append_log("INFO", "🔄 Para volver a procesar: revise los errores en el seguimiento (pestaña '📝 Detalles'), corrija los datos de entrada y haga clic en 'Limpiar' para reiniciar.")
+                if hasattr(w, "groupResults"): w.groupResults.setVisible(False)
+                set_status(
+                    "error",
+                    "No fue posible completar la conversión",
+                    (
+                        "Se encontraron identificaciones 'No CV Result'. Revise el archivo, "
+                        "las columnas y las filas señaladas en el seguimiento."
+                        if taxonomy_error else
+                        "Revise el seguimiento para identificar el dato que requiere corrección."
+                    ),
+                )
+                append_log(
+                    "INFO",
+                    "Corrija los datos indicados y seleccione «Preparar nueva conversión» "
+                    "antes de intentarlo nuevamente.",
+                )
 
-            # 1) Normaliza/detecta el work_dir real
+            # Resuelve la carpeta de resultados antes de activar las acciones.
             base_out_dir = Path(w.leOut.text().strip()) if hasattr(w, "leOut") and w.leOut.text().strip() else None
             job_name = Path(zip_txt).stem
             wd = None
 
-            # preferir el que retorna el processor
             if work_dir and str(work_dir).strip().lower() != "none":
                 wd = Path(work_dir)
 
-            # si no existe, intentar descubrir el más reciente (maneja sufijos _2, _3, ...)
-            if not wd or not wd.exists():
+            # Recupera la carpeta más reciente si no llegó la ruta del procesador.
+            if ok and (not wd or not wd.exists()):
                 if base_out_dir:
                     best = _find_best_workdir(base_out_dir, job_name)
                     if best and best.exists():
                         wd = best
 
-            # si aún no hay, no seguimos (evitamos rutas fantasma tipo "None\output\...")
             if not wd or not wd.exists():
                 w._last_work_dir = ""
-                # limpiar labels de resultado
                 for nm in ("lblDeploymentsPath","lblMediaPath","lblObservationsPath","lblDatapackagePath","lblZipPath"):
                     if hasattr(w, nm): getattr(w, nm).setText("")
-                # desactivar plantilla y botones
                 enable_result_buttons(False, False, None)
+                if hasattr(w, "groupResults"): w.groupResults.setVisible(False)
                 update_email_button_state(None)
                 if hasattr(w,"btnProcess"): w.btnProcess.setEnabled(True)
                 if hasattr(w,"btnClear"):   w.btnClear.setEnabled(True)
@@ -1156,44 +1349,28 @@ def main():
                     append_log("WARN", "⚠️ No se generaron archivos de salida. Revisa los errores anteriores para más detalles.")
                 return
 
-            # guardar para próximas acciones
             w._last_work_dir = str(wd)
 
-            # 2) Construye rutas esperadas y **escríbelas SIEMPRE** (sin prefijo None)
             out = wd / "output"
-            zip_name = f"WI2CamtrapDP_{job_name}.zip"
-            def _set_path_label(lbl_name: str, p: Path | None):
-                if hasattr(w, lbl_name):
-                    getattr(w, lbl_name).setText(str(p) if p else "")
-
+            zip_name = f"{wd.name}.zip"
             _set_path_label("lblDeploymentsPath",  out / "deployments.csv"   if out else None)
             _set_path_label("lblMediaPath",        out / "media.csv"         if out else None)
             _set_path_label("lblObservationsPath", out / "observations.csv"  if out else None)
             _set_path_label("lblDatapackagePath",  out / "datapackage.json"  if out else None)
-            if hasattr(w, "chkMakeZip") and w.chkMakeZip.isChecked():
-                _set_path_label("lblZipPath", wd / zip_name)
-            else:
-                _set_path_label("lblZipPath", None)
+            _set_path_label("lblZipPath", wd / zip_name)
 
-            # oculta la fila "Log:" del panel de resultados (si existe)
-            for nm in ("labelLog", "lblLogPath"):
-                if hasattr(w, nm):
-                    getattr(w, nm).hide()
-
-            # 3) Verificación real en disco + habilitar botones/plantilla
             dp_file = out / "datapackage.json"
             has_dp  = dp_file.exists()
             enable_result_buttons(True, has_dp, out)
             update_email_button_state(wd)  # 1ª pasada
-            # 2ª pasada por si el FS tarda un instante
+            # Comprueba de nuevo los archivos antes de habilitar las acciones.
             QtCore.QTimer.singleShot(150, lambda: update_email_button_state(wd))
 
-            # 4) Mostrar resultado de validación si no vino por log (mejora UX)
             if hasattr(w, "lblValidateResult") and not (w.lblValidateResult.text() or "").strip():
-                # si existe dp.json damos por buena la ejecución; el processor ya validó si estaba marcado
-                w.lblValidateResult.setText("OK" if has_dp else "")
+                # Una ejecución exitosa solo llega aquí después de la validación obligatoria.
+                w.lblValidateResult.setText("Aprobada (Frictionless)" if has_dp else "")
 
-            if ok and hasattr(w,"chkOpenFolder") and w.chkOpenFolder.isChecked() and out.exists():
+            if ok and out.exists():
                 os.startfile(str(out))
             if hasattr(w,"btnProcess"): w.btnProcess.setEnabled(True)
             if hasattr(w,"btnClear"):   w.btnClear.setEnabled(True)
@@ -1207,48 +1384,26 @@ def main():
         th.start(); set_busy(True)
 
     if hasattr(w, "btnProcess"): w.btnProcess.clicked.connect(on_process)
-    if hasattr(w, "btnEmailTemplate"): w.btnEmailTemplate.clicked.connect(lambda: _open_email_template_dialog(w))
 
-    # Scroll wrapper + promoción de atributos
-    def _make_scrollable_and_flexible(window: QtWidgets.QWidget):
-        root = window.centralWidget() if hasattr(window, "centralWidget") else window
-        for wid in root.findChildren((QGroupBox, QFrame, QWidget)):
-            sp = wid.sizePolicy(); sp.setHorizontalPolicy(QtWidgets.QSizePolicy.Preferred)
-            sp.setVerticalPolicy(QtWidgets.QSizePolicy.Preferred); wid.setSizePolicy(sp)
-        for lbl in root.findChildren(QLabel): lbl.setWordWrap(True)
-        if hasattr(window, "centralWidget"):
-            scroll = QtWidgets.QScrollArea(window); scroll.setWidget(root); scroll.setWidgetResizable(True)
-            window.setCentralWidget(scroll); return window
-        mw = QtWidgets.QMainWindow(); mw.setWindowTitle(window.windowTitle())
-        try: mw.setWindowIcon(window.windowIcon())
-        except Exception: pass
-        scroll = QtWidgets.QScrollArea(mw); scroll.setWidget(window); scroll.setWidgetResizable(True)
-        mw.setCentralWidget(scroll); mw.resize(window.size())
-        mw.setMinimumSize(max(window.minimumWidth(),1000), max(window.minimumHeight(),700))
-        mw._inner = window; return mw
-
-    def _promote_children_to_attrs(window: QtWidgets.QWidget):
-        root = getattr(window, "_inner", window)
-        for child in root.findChildren(QtWidgets.QWidget):
-            name = child.objectName()
-            if name and not hasattr(window, name):
-                try: setattr(window, name, child)
-                except Exception: pass
-
-    wrapper = _make_scrollable_and_flexible(w)
-    w = wrapper
-    _promote_children_to_attrs(w)
-
-    # Asegura que el botón “promocionado” tenga el slot conectado
-    if hasattr(w, "btnEmailTemplate"):
-        try:
-            w.btnEmailTemplate.clicked.disconnect()
-        except Exception:
-            pass
-        w.btnEmailTemplate.clicked.connect(lambda: _open_email_template_dialog(w))
-
-    # Mostrar ventana
-    w.show()
+    # Contenedor adaptable: mantiene toda la interfaz accesible con escalado de
+    # Windows entre 100 % y 200 %, sin comprimir ni superponer controles.
+    responsive_window = QtWidgets.QWidget()
+    responsive_window.setWindowTitle(w.windowTitle())
+    if not app_icon.isNull():
+        responsive_window.setWindowIcon(app_icon)
+    responsive_layout = QtWidgets.QVBoxLayout(responsive_window)
+    responsive_layout.setContentsMargins(0, 0, 0, 0)
+    responsive_scroll = QtWidgets.QScrollArea()
+    responsive_scroll.setObjectName("mainScrollArea")
+    responsive_scroll.setWidgetResizable(True)
+    responsive_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+    responsive_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+    responsive_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+    w.setMinimumSize(900, 700)
+    responsive_scroll.setWidget(w)
+    responsive_layout.addWidget(responsive_scroll)
+    responsive_window.setMinimumSize(760, 520)
+    responsive_window.showMaximized()
     sys.exit(app.exec_())
 
 if __name__ == "__main__":

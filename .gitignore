@@ -1,171 +1,64 @@
-# =============================================================================================
-# Consolidated .gitignore (multi-module / monorepo)
-# Python + PyInstaller + IDE + OS + Tests + Logs + Project outputs
-# =============================================================================================
-
-# ---------------------------------------------------------------------------------------------
-# Python bytecode / cache
-# ---------------------------------------------------------------------------------------------
-__pycache__/
-*.py[cod]
-*$py.class
-
-# C extensions
-*.so
-
-# ---------------------------------------------------------------------------------------------
-# Distribution / packaging (setuptools / wheels / eggs)
-# ---------------------------------------------------------------------------------------------
-.Python
-build/
-dist/
-wheels/
-*.whl
-*.egg
-*.egg-info/
-.eggs/
-develop-eggs/
-downloads/
-eggs/
-parts/
-sdist/
-var/
-share/python-wheels/
-MANIFEST
-.installed.cfg
-
-# ---------------------------------------------------------------------------------------------
-# Virtual environments
-# ---------------------------------------------------------------------------------------------
+# Entornos, cachés y resultados de Python
 .venv/
 venv/
 env/
-ENV/
-env.bak/
-venv.bak/
-
-# ---------------------------------------------------------------------------------------------
-# PyInstaller
-# ---------------------------------------------------------------------------------------------
-*.spec
-*.spec.bak
-*.spec.backup
-*.manifest
-*.exe.log
-*.exe.lastbuildstate
-
-# ---------------------------------------------------------------------------------------------
-# IDEs / Editors
-# ---------------------------------------------------------------------------------------------
-.vscode/
-.idea/
-.history/
-*.code-workspace
-*.iml
-*.ipr
-*.iws
-*.swp
-*.swo
-*~
-
-# Sublime Text
-*.sublime-project
-*.sublime-workspace
-
-# Spyder
-.spyderproject
-.spyproject
-
-# ---------------------------------------------------------------------------------------------
-# Jupyter / Notebooks
-# ---------------------------------------------------------------------------------------------
-.ipynb_checkpoints/
-*.ipynb
-
-# ---------------------------------------------------------------------------------------------
-# Tests / Coverage / Type checking
-# ---------------------------------------------------------------------------------------------
+videoimgvenv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
 .pytest_cache/
 .coverage
 htmlcov/
-.tox/
-.nox/
 .mypy_cache/
-.dmypy.json
-dmypy.json
 
-# ---------------------------------------------------------------------------------------------
-# Logs
-# ---------------------------------------------------------------------------------------------
-*.log
-logs/
-launcher.log
-
-# ---------------------------------------------------------------------------------------------
-# Databases / local state
-# ---------------------------------------------------------------------------------------------
-*.db
-*.sqlite
-*.sqlite3
-
-# ---------------------------------------------------------------------------------------------
-# Temporary / cache files
-# ---------------------------------------------------------------------------------------------
-*.tmp
-*.temp
-*.bak
-.cache/
-*.orig
-
-# ---------------------------------------------------------------------------------------------
-# OS generated files
-# ---------------------------------------------------------------------------------------------
-# Windows
-Thumbs.db
-ehthumbs.db
-Desktop.ini
-desktop.ini
-$RECYCLE.BIN/
-*.cab
-*.msi
-*.msix
-*.msm
-*.msp
-*.lnk
-
-# macOS
-.DS_Store
-.DS_Store?
-.AppleDouble
-.LSOverride
-._*
-
-# Linux
-.directory
-.Trash-*
-*~
-
-# ---------------------------------------------------------------------------------------------
-# Project-specific outputs / test artifacts
-# ---------------------------------------------------------------------------------------------
-Proyecto_test_*
-WI2CamtrapDP_*
-output/
+# Compilaciones, entregas y registros generados
+build/
+dist/
+release/
+.build-cache/
+.build-deps/
+*.exe
+*.exe.sha256.txt
+*.whl
 *.zip
-!docs/*.zip
+*.log
+*.spec
+!/Launcher_CamTrapFlow_CTF/CamTrapFlow.spec
+!/Modulo1_Img2WI/Img2WI.spec
+!/Modulo2_WI2CamtrapDP/WI2CamtrapDP.spec
+!/Modulo3_WIsualization/WIsualization.spec
 
-# ---------------------------------------------------------------------------------------------
-# Local configuration / secrets
-# ---------------------------------------------------------------------------------------------
+# Datos y resultados locales
+/tmp/
+/data/
+output/
+Proyecto_test_*/
+Img2WI_*/
+WI2CamtrapDP_*/
+
+# Configuración local y ficheros de sistema
 .env
-.env.local
+.env.*
+!.env.example
 *.local
 config.local.json
-
-# ---------------------------------------------------------------------------------------------
-# OPTIONAL: Data files (uncomment if you do NOT want to version datasets)
-# ---------------------------------------------------------------------------------------------
-# *.csv
-# *.xlsx
-# *.json
-# data/
+*.local.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.tmp
+*.bak
+.idea/
+.vscode/
+!/.vscode/
+/.vscode/*
+!/.vscode/launch.json
+!/.vscode/settings.json
+!/.vscode/tasks.json
+*.code-workspace
+!/CamTrapFlow-desarrollo.code-workspace
+Thumbs.db
+Desktop.ini
+.DS_Store

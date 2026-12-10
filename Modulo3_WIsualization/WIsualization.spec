@@ -1,29 +1,36 @@
-# build.spec  (PyInstaller 6.x)
-from PyInstaller.utils.hooks import collect_all
+# Especificación reproducible del ejecutable de WIsualization.
 
-# Recolectar datos/binarios de librerías que incluyen recursos nativos
-datas_mpl, bins_mpl, hidden_mpl = collect_all('matplotlib')
-datas_sci, bins_sci, hidden_sci = collect_all('scipy')
+import sys
 
 block_cipher = None
 
 a = Analysis(
     ['src/humboldt_viz/__main__.py'],
-    pathex=['src'],  # añade src al sys.path del build
-    binaries=bins_mpl + bins_sci,
-    datas=datas_mpl + datas_sci + [
+    pathex=['src'],
+    binaries=[],
+    datas=[
         ('src/humboldt_viz/resources', 'humboldt_viz/resources'),
     ],
-    hiddenimports=list(set(
-        hidden_mpl + hidden_sci + [
-            'matplotlib.backends.backend_qt5agg',
-            'PyQt5.sip',
-        ]
-    )),
+    hiddenimports=[
+        'matplotlib.backends.backend_qt5agg',
+        'PyQt5.sip',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        'IPython',
+        'PyQt6',
+        'PySide2',
+        'PySide6',
+        '_tkinter',
+        'ipykernel',
+        'jupyter_client',
+        'jupyter_core',
+        'notebook',
+        'pytest',
+        'tkinter',
+    ],
     noarchive=False,
 )
 
@@ -35,11 +42,16 @@ exe = EXE(
     a.binaries,
     a.zipfiles,
     a.datas,
-    name='WIsualization',       # ejecutable único para distribución fácil
+    name='WIsualization',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,                  # si no tienes UPX instalado, PyInstaller solo avisará
-    console=False,             # GUI (sin consola)
+    upx=True,
+    console=False,
     icon='src/humboldt_viz/resources/icons/app.ico',
+    version=(
+        'src/humboldt_viz/resources/version_info.txt'
+        if sys.platform.startswith('win')
+        else None
+    ),
 )

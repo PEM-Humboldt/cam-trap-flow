@@ -1,0 +1,12 @@
+Copyright © 2025–2026 Instituto de Investigación de Recursos Biológicos
+Alexander von Humboldt (Red OTUS).
+Autores: Cristian C. Acevedo y Angélica Diaz-Pulido.
+
+Identificador SPDX del código propio: GPL-3.0-or-later.
+Puede redistribuir y modificar el código propio conforme a la GNU General Public
+License, versión 3 o cualquier versión posterior publicada por la Free Software
+Foundation. El ejecutable se distribuye conforme a la GPL versión 3 por el uso
+de PyQt5 bajo esa versión. CamTrapFlow se entrega sin garantía. Consulte LICENSE.
+
+Los avisos de ediciones anteriores se conservan en LICENSE-MIT-HISTORICA.txt.
+Los componentes de terceros conservan sus licencias y atribuciones.

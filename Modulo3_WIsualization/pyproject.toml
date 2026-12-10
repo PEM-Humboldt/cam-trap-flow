@@ -1,15 +1,34 @@
 [build-system]
-requires = ['setuptools>=68','wheel']
-build-backend = 'setuptools.build_meta'
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
 
 [project]
-name = 'humboldt-viz'
-version = '1.0.0'
-description = 'Visualization module for camera-trap data (Humboldt)'
-requires-python = '>=3.12'
-dependencies = [
-  'PyQt5>=5.15',
-  'pandas>=2.0',
-  'matplotlib>=3.8',
-  'scipy>=1.11',
+name = "humboldt-viz"
+version = "1.1.0"
+description = "Scientific visualization of Wildlife Insights camera-trap exports"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["COPYRIGHT", "LICENSE", "LICENSE-MIT-HISTORICA.txt", "THIRD_PARTY_NOTICES.txt"]
+authors = [
+  { name = "Cristian C. Acevedo" },
+  { name = "Angélica Diaz-Pulido" },
 ]
+requires-python = ">=3.12"
+dependencies = [
+  "PyQt5>=5.15",
+  "pandas>=2.0",
+  "matplotlib>=3.8",
+  "scipy>=1.11",
+]
+
+[project.gui-scripts]
+wisualization = "humboldt_viz.ui_main:main"
+
+[project.urls]
+Repository = "https://github.com/PEM-Humboldt/cam-trap-flow"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+humboldt_viz = ["resources/**/*"]

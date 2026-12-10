@@ -1,14 +1,13 @@
 {
-  "durations_ms": {
-    "Img2WI.exe": 18000,
-    "WI2CamtrapDP.exe": 7000,
-    "WIsualization.exe": 30000
+  "launch": {
+    "readiness_timeout_ms": 60000,
+    "poll_interval_ms": 200
   },
   "window": {
     "default_width": 1200,
-    "default_height": 680,
-    "min_width": 1000,
-    "min_height": 600
+    "default_height": 720,
+    "min_width": 760,
+    "min_height": 520
   },
   "logging": {
     "level": "INFO",

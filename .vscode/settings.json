@@ -1,0 +1,15 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+  "python.terminal.activateEnvironment": true,
+  "python.analysis.extraPaths": [
+    "${workspaceFolder}\\Modulo1_Img2WI",
+    "${workspaceFolder}\\Modulo2_WI2CamtrapDP",
+    "${workspaceFolder}\\Modulo3_WIsualization\\src",
+    "${workspaceFolder}\\Launcher_CamTrapFlow_CTF"
+  ],
+  "terminal.integrated.cwd": "${workspaceFolder}",
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/*.pyc": true
+  }
+}

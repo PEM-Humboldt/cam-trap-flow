@@ -1,53 +1,32 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-CamTrapFlow Launcher - Interfaz Gráfica Unificada de Gestión de Datos de Fototrampeo
-====================================================================================
-
-Aplicación de escritorio que centraliza el acceso a tres herramientas especializadas
-para el procesamiento completo de datos de fototrampeo, desde la extracción de frames
-hasta la publicación de datos estandarizados.
-
-Características principales:
-    - Lanzador unificado para tres módulos independientes:
-        * Img2WI: Extracción de frames de video para Wildlife Insights
-        * WI2CamtrapDP: Conversión a formato Camtrap Data Package (v1.0.2)
-        * WIsualization: Generación de visualizaciones y análisis estadísticos
-    - Interfaz responsive optimizada para resoluciones de laptop (1366x768+)
-    - Sistema de diálogos de carga con feedback visual progresivo
-    - Configuración externa vía JSON para duraciones y dimensiones de ventana
-    - Logging dual (archivo + consola) para diagnóstico y troubleshooting
-    - Compatible con PyInstaller one-file y modo desarrollo
-    - Gestión robusta de rutas para recursos empaquetados (_MEIPASS)
-
-Módulo: Lanzador.py
-Autores: Cristian C. Acevedo & Angélica Díaz-Pulido
-Organización: Instituto de Investigación de Recursos Biológicos Alexander von Humboldt - Red OTUS
-Versión: 1.0.0
-Última actualización: 24 de diciembre de 2025
-Licencia: Ver LICENSE
-"""
+"""Launcher unificado de la suite de escritorio CamTrapFlow."""
 
 import tkinter as tk
 from tkinter import ttk, messagebox
+import ctypes
+import os
 import subprocess
 import sys
 import logging
 import json
-from contextlib import contextmanager
 from pathlib import Path
 
-# =============================================================================================
-# CONFIGURACIÓN Y LOGGING
-# =============================================================================================
+from launcher_runtime import (
+    LaunchRegistry,
+    LaunchState,
+    RuntimeConfigurationError,
+    find_manifest,
+    focus_window,
+    inspect_module,
+    load_module_specs,
+    resolve_module_path,
+)
+
 def setup_logging():
-    """
-    Configura logging dual (archivo + consola) para diagnóstico.
-    
-    Crea launcher.log con nivel INFO para eventos importantes.
-    Para debug detallado cambiar a level=logging.DEBUG.
-    """
-    log_file = Path(__file__).parent / "launcher.log"
+    """Configura el registro persistente del launcher."""
+    data_root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CamTrapFlow" / "logs"
+    data_root.mkdir(parents=True, exist_ok=True)
+    log_file = data_root / "launcher.log"
     
     logging.basicConfig(
         level=logging.INFO,
@@ -63,35 +42,95 @@ def setup_logging():
     logging.info(f"Working directory: {Path.cwd()}")
     logging.info(f"Frozen: {getattr(sys, 'frozen', False)}")
 
-# =============================================================================================
-# GESTIÓN DE RECURSOS
-# =============================================================================================
+
+def enable_windows_dpi_awareness() -> None:
+    """Activa el escalado por monitor antes de crear la ventana de Tk."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (AttributeError, OSError):
+            pass
 
 def resource_path(*parts: str) -> Path:
-    """
-    Construye rutas absolutas compatibles con PyInstaller y desarrollo.
-    
-    Args:
-        *parts: Componentes de ruta (ej: "assets", "icon.ico")
-    
-    Returns:
-        Path: Ruta absoluta al recurso
-    
-    Usa _MEIPASS en executables PyInstaller, __file__ en desarrollo.
-    """
+    """Resuelve un recurso en desarrollo o dentro de un ejecutable PyInstaller."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
     return base.joinpath(*parts)
 
+def set_windows_window_icon(window: tk.Tk, path: Path) -> None:
+    """Asigna el icono al marco nativo del launcher."""
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.SendMessageW.argtypes = [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    ]
+    user32.SendMessageW.restype = wintypes.LPARAM
+    window.update_idletasks()
+    hwnd = int(window.wm_frame(), 0)
+    image_icon, load_from_file, wm_seticon = 1, 0x0010, 0x0080
+    for icon_kind, size in ((0, 16), (1, 32)):
+        icon = user32.LoadImageW(None, str(path), image_icon, size, size, load_from_file)
+        if icon:
+            user32.SendMessageW(hwnd, wm_seticon, icon_kind, icon)
+
+def show_license(parent: tk.Tk) -> None:
+    """Muestra el aviso y el texto de licencia de la aplicación."""
+    if getattr(sys, "frozen", False):
+        license_path = resource_path("legal", "LICENSE.txt")
+    else:
+        license_path = Path(__file__).resolve().parents[1] / "LICENSE"
+    try:
+        license_text = license_path.read_text(encoding="utf-8")
+    except OSError:
+        messagebox.showerror(
+            "Licencia de CamTrapFlow",
+            "Consulte el archivo LICENSE en la carpeta de descarga de CamTrapFlow.",
+            parent=parent,
+        )
+        return
+
+    dialog = tk.Toplevel(parent)
+    dialog.title("Acerca de CamTrapFlow y su licencia")
+    dialog.transient(parent)
+    dialog.geometry(f"{min(760, parent.winfo_width())}x{min(560, parent.winfo_height())}")
+    dialog.bind("<Escape>", lambda _event: dialog.destroy())
+    content = ttk.Frame(dialog, padding=14)
+    content.pack(fill="both", expand=True)
+    ttk.Button(content, text="Cerrar", command=dialog.destroy).pack(
+        side="bottom", anchor="e", pady=(10, 0)
+    )
+    text = tk.Text(content, wrap="word", font=("Segoe UI", 10), padx=10, pady=8)
+    scrollbar = ttk.Scrollbar(content, orient="vertical", command=text.yview)
+    scrollbar.pack(side="right", fill="y")
+    text.configure(yscrollcommand=scrollbar.set)
+    text.pack(side="left", expand=True, fill="both")
+    text.insert(
+        "1.0",
+        "CamTrapFlow\n"
+        "Copyright © 2025–2026 Instituto de Investigación de Recursos Biológicos "
+        "Alexander von Humboldt (Red OTUS).\n\n"
+        "CamTrapFlow se entrega sin garantía. Puede redistribuir este ejecutable "
+        "bajo la GNU GPL versión 3 y modificar el código propio de CamTrapFlow bajo "
+        "la GNU GPL versión 3 o posterior. Consulte el texto de la licencia "
+        "a continuación. El código fuente y los avisos de terceros se ofrecen "
+        "en la carpeta oficial de descarga de esta versión.\n\n"
+        f"{license_text}",
+    )
+    text.configure(state="disabled")
+    text.focus_set()
+
+
 def setup_ttk_styles():
-    """
-    Configura estilos TTK personalizados para la interfaz.
-    
-    Returns:
-        dict: Paleta de colores corporativa
-    
-    Define estilos para tarjetas de módulos, botones, encabezados y texto.
-    Optimizado para resoluciones 1366x768+.
-    """
+    """Configura los estilos TTK y devuelve la paleta de la interfaz."""
     style = ttk.Style()
     
     # Seleccionar tema: Vista (Windows) > Clam (multiplataforma) > Default
@@ -103,27 +142,26 @@ def setup_ttk_styles():
         except:
             style.theme_use('default')
     
-    # Paleta corporativa inspirada en Material Design
+    # Paleta compartida por las interfaces de CamTrapFlow.
     colors = {
-        # Colores primarios (azul)
-        'primary': '#2E5BBA',
-        'primary_light': '#4A7BC8',
-        'primary_dark': '#1A4480',
-        'button_bg': '#1E4B8B',
+        'primary': '#17657A',
+        'primary_light': '#23839A',
+        'primary_dark': '#123B55',
+        'button_bg': '#17657A',
         
         # Fondos
-        'background': '#F8F9FA',
+        'background': '#F4F7F8',
         'surface': '#FFFFFF',
         
         # Textos
-        'text_primary': '#1A1A1A',
-        'text_secondary': '#6C757D',
+        'text_primary': '#173449',
+        'text_secondary': '#557080',
         
         # Bordes y estados
-        'border': '#DEE2E6',
-        'success': '#28A745',
-        'warning': '#FFC107',
-        'error': '#DC3545'
+        'border': '#CFDDE2',
+        'success': '#14804A',
+        'warning': '#A76500',
+        'error': '#B42318'
     }
     
     # Estilos para tarjetas de módulos
@@ -146,7 +184,7 @@ def setup_ttk_styles():
                    foreground=colors['text_secondary'],
                    font=("Segoe UI", 10))
     
-    # Estilo principal de botones con efectos hover
+    # Estilo principal de los botones
     style.configure("Professional.TButton",
                    font=("Segoe UI", 10, "bold"),
                    padding=(15, 8),
@@ -230,39 +268,18 @@ def setup_ttk_styles():
 
 def exe_path(exe_name: str) -> Path:
     """
-    Localiza ejecutable del módulo en _MEIPASS/bin, bin/ o directorio base.
+    Localiza un ejecutable declarado en el manifiesto de la suite.
     
     Returns:
         Path: Ruta al ejecutable (existe o último candidato para error)
     """
-    logging.debug(f"Buscando ejecutable: {exe_name}")
-    
-    # Buscar en _MEIPASS/bin (PyInstaller one-file)
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        p = Path(meipass) / "bin" / exe_name
-        logging.debug(f"Verificando ruta PyInstaller: {p}")
-        if p.exists():
-            logging.info(f"Ejecutable encontrado (PyInstaller): {p}")
-            return p
-    
-    # Buscar en bin/ (desarrollo)
-    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
-    cand = base / "bin" / exe_name
-    logging.debug(f"Verificando ruta dev: {cand}")
-    if cand.exists():
-        logging.info(f"Ejecutable encontrado (dev): {cand}")
-        return cand
-    
-    # Buscar en directorio base
-    cand2 = base / exe_name
-    logging.debug(f"Verificando ruta plana: {cand2}")
-    if cand2.exists():
-        logging.info(f"Ejecutable encontrado (plano): {cand2}")
-        return cand2
-    
-    logging.warning(f"Ejecutable no encontrado: {exe_name}")
-    return cand
+    manifest_path = find_manifest()
+    for spec in load_module_specs(manifest_path):
+        if spec.target.casefold() == exe_name.casefold():
+            return resolve_module_path(spec, manifest_path)
+    raise RuntimeConfigurationError(
+        f"El ejecutable {exe_name} no está declarado en suite_manifest.json."
+    )
 
 def validate_resources() -> tuple[bool, list[str]]:
     """
@@ -301,16 +318,15 @@ def load_config() -> dict:
     """
     config_file = resource_path("config.json")
     default_config = {
-        "durations_ms": {
-            "Img2WI.exe": 18000,
-            "WI2CamtrapDP.exe": 7000,
-            "WIsualization.exe": 30000
+        "launch": {
+            "readiness_timeout_ms": 60000,
+            "poll_interval_ms": 200
         },
         "window": {
             "default_width": 1200,
-            "default_height": 680,
+            "default_height": 720,
             "min_width": 1000,
-            "min_height": 600
+            "min_height": 640
         }
     }
     
@@ -319,7 +335,13 @@ def load_config() -> dict:
             with open(config_file, 'r', encoding='utf-8') as f:
                 config = json.load(f)
                 logging.info(f"Configuración cargada desde: {config_file}")
-                return {**default_config, **config}
+                merged = {**default_config, **config}
+                for section in ("launch", "window", "logging"):
+                    merged[section] = {
+                        **default_config.get(section, {}),
+                        **config.get(section, {}),
+                    }
+                return merged
         except (json.JSONDecodeError, IOError) as e:
             logging.error(f"Error al cargar configuración: {e}")
             logging.info("Usando configuración por defecto")
@@ -328,60 +350,66 @@ def load_config() -> dict:
     
     return default_config
 
-# =============================================================================================
-# CONTENIDO DE LA APLICACIÓN
-# =============================================================================================
+# Contenido de la aplicación
 
 # Metadatos
-APP_TITLE = "CTF - CamTrapFlow"
-VERSION = "1.0.0"
-DATE = "2025"
+APP_TITLE = "CamTrapFlow"
+VERSION = "1.1.0"
+DATE = "2026"
 
 APP_DESC = (
-    "**CTF - CamTrapFlow** reúne tres herramientas para llevar tus datos de fototrampeo desde el video hasta la publicación. "
-    "**Img2WI** convierte videos en imágenes listas para **Wildlife Insights**; **WIsualization** permite explorar y validar rápidamente; "
-    "y **WI2CamtrapDP** normaliza los resultados al estándar **Camtrap Data Package** para compartir (por ejemplo, en **GBIF/SIB Colombia**). "
-    "Todo desde un único ejecutable, **portátil** y **sin dependencias**."
+    "Suite de escritorio para preparar, estandarizar y explorar datos de cámaras "
+    "trampa mediante un flujo reproducible orientado a Wildlife Insights y Camtrap DP."
 )
 
-
 NOTE_TEXT = (
-    "⏳ **Nota**: la ventana de cada módulo suele abrirse en **menos de un minuto**. "
-    "El tiempo exacto depende del **rendimiento del equipo** (CPU, memoria, disco) "
-    "y de otras tareas en ejecución."
+    "Seleccione el módulo que corresponda a su etapa de trabajo. Cada herramienta "
+    "se abre de manera independiente y CamTrapFlow confirma cuándo su ventana está lista."
 )
 
 # Configuración de módulos - cada entrada define una herramienta
 MODULES = [
     {
-        "title": "🎬  Módulo 1 — Img2WI",
-        "desc":  "Extrae **imágenes (frames)** de lotes de videos a **intervalos definidos** para preparar insumos de carga a **Wildlife Insights**.",
+        "number": "01",
+        "title": "Img2WI",
+        "flow": "Videos de cámaras trampa  →  imágenes para Wildlife Insights",
+        "desc":  "Extrae imágenes de lotes de videos con intervalos configurables y conserva la información temporal requerida para la carga.",
         "exe":   "Img2WI.exe",
         "btn":   "Abrir Img2WI",
+        "stage": "PREPARAR",
+        "accent": "#E68A2E",
         "loading_info": {
-            "icon": "🎬",
-            "desc": "Herramienta de extracción de frames de video",
+            "label": "01",
+            "desc": "Herramienta de extracción de imágenes desde videos",
             "name": "Img2WI"
         }
     },
     {
-        "title": "🧩  Módulo 2 — WI2CamtrapDP",
-        "desc":  "Convierte exportaciones de **Wildlife Insights** al estándar **Camtrap Data Package** (datapackage.json, deployments.csv, media.csv, observations.csv…).",
+        "number": "02",
+        "title": "WI2CamtrapDP",
+        "flow": "Proyecto de Wildlife Insights  →  Camtrap Data Package",
+        "desc":  "Convierte la exportación de un único proyecto, valida sus datos y genera un paquete estandarizado listo para revisión y publicación.",
         "exe":   "WI2CamtrapDP.exe",
         "btn":   "Abrir WI2CamtrapDP",
+        "stage": "ESTANDARIZAR",
+        "accent": "#2A9D8F",
         "loading_info": {
-            "icon": "🧩",
+            "label": "02",
             "desc": "Convertidor a formato Camtrap Data Package",
             "name": "WI2CamtrapDP"
         }
     },
     {
-        "title": "📊  Módulo 3 — WIsualization",
-        "desc":  "Genera **visualizaciones** listas para análisis (**curva de acumulación**, **calendario/fechas de muestreo**, **actividad horaria**, **presencia/ausencia**) desde **WI** o **Camtrap-DP**.",
+        "number": "03",
+        "title": "WIsualization",
+        "flow": "Proyecto o iniciativa de Wildlife Insights  →  análisis visual",
+        "desc":  "Resume la calidad de los datos y genera visualizaciones interactivas, filtros temporales y descargas específicas para cada gráfica.",
         "exe":   "WIsualization.exe",
         "btn":   "Abrir WIsualization",
+        "stage": "ANALIZAR",
+        "accent": "#6A4C93",
         "loading_info": {
-            "icon": "📊",
+            "label": "03",
             "desc": "Generador de visualizaciones y análisis",
             "name": "WIsualization"
         }
@@ -389,25 +417,16 @@ MODULES = [
 ]
 
 CITATION = (
-    "**Citar como**: Acevedo C.C. & A. Díaz-Pulido. 2025. **Gestión de datos de fototrampeo** (v1.0.0) [Software]. "
-    "07/09/2025. **Red OTUS**. **Instituto de Investigación de Recursos Biológicos Alexander von Humboldt**."
+    "Acevedo, C. C., & Diaz-Pulido, A. (2026). CamTrapFlow (CTF) Herramienta de "
+    "trabajo de escritorio, abierto y reproducible, para procesar y analizar datos "
+    "de biodiversidad obtenidos por fototrampeo (v1.1.0) [Software]. Red OTUS, "
+    "Instituto de Investigación de Recursos Biológicos Alexander von Humboldt."
 )
 
-# =============================================================================================
-# COMPONENTES DE INTERFAZ
-# =============================================================================================
+# Componentes de interfaz
 
 def scaled_photo(path: Path, target_h: int) -> tk.PhotoImage | None:
-    """
-    Escala imagen PNG a altura objetivo usando subsample nativo de Tkinter.
-    
-    Args:
-        path: Ruta a imagen PNG
-        target_h: Altura objetivo en píxeles
-    
-    Returns:
-        tk.PhotoImage escalada o None si hay error
-    """
+    """Carga un PNG y lo reduce por factores enteros cuando supera la altura objetivo."""
     if not path.exists():
         logging.warning(f"Imagen no encontrada: {path}")
         return None
@@ -429,19 +448,7 @@ def scaled_photo(path: Path, target_h: int) -> tk.PhotoImage | None:
         return None
 
 def create_rich_text_label(parent, text, style_name, wraplength=None, justify="left"):
-    """
-    Crea label TTK removiendo formato **negrita** para evitar problemas de layout.
-    
-    Args:
-        parent: Widget padre
-        text: Texto con formato Markdown (**bold**)
-        style_name: Nombre del estilo TTK
-        wraplength: Longitud máxima de línea
-        justify: Justificación del texto
-    
-    Returns:
-        ttk.Label con texto sin formato
-    """
+    """Crea una etiqueta de texto plano a partir de texto con negritas en Markdown."""
     import re
     
     clean_text = re.sub(r'\*\*([^*]+)\*\*', r'\1', text)
@@ -455,49 +462,37 @@ def create_rich_text_label(parent, text, style_name, wraplength=None, justify="l
     return label
 
 def create_styled_button(parent, text, command, colors):
-    """
-    Crea botón con estilos garantizados y efectos hover.
-    
-    Args:
-        parent: Widget padre
-        text: Texto del botón
-        command: Función a ejecutar al hacer clic
-        colors: Diccionario de paleta de colores
-    
-    Returns:
-        tk.Button con efectos hover configurados
-    """
+    """Crea un botón con la paleta del launcher y realce al pasar el puntero."""
     btn = tk.Button(parent,
                    text=text,
                    font=("Segoe UI", 10, "bold"),
-                   bg='#1E4B8B',
+                   bg=colors['button_bg'],
                    fg='white',
-                   activebackground='#4A7BC8',
+                   activebackground=colors['primary_light'],
                    activeforeground='white',
                    disabledforeground='#6C757D',
-                   relief="raised",
-                   borderwidth=2,
+                   relief="flat",
+                   borderwidth=0,
                    width=18,
                    height=1,
                    cursor="hand2",
                    command=command)
     
-    # Efectos hover
     def on_enter(e):
         if btn['state'] != 'disabled':
-            btn.configure(bg='#4A7BC8', relief="raised")
+            btn.configure(bg=colors['primary_light'], relief="flat")
     
     def on_leave(e):
         if btn['state'] != 'disabled':
-            btn.configure(bg='#1E4B8B', relief="raised")
+            btn.configure(bg=colors['button_bg'], relief="flat")
     
     def on_press(e):
         if btn['state'] != 'disabled':
-            btn.configure(relief="sunken")
+            btn.configure(relief="flat")
     
     def on_release(e):
         if btn['state'] != 'disabled':
-            btn.configure(relief="raised")
+            btn.configure(relief="flat")
     
     btn.bind("<Enter>", on_enter)
     btn.bind("<Leave>", on_leave)
@@ -506,9 +501,9 @@ def create_styled_button(parent, text, command, colors):
     
     return btn
 
-def make_simple_card(parent, module_data, colors, on_click):
+def make_simple_card(parent, module_data, colors, on_click, inspection):
     """
-    Crea tarjeta de módulo con descripción y botón de acción.
+    Crea una tarjeta compacta con flujo, versión y disponibilidad verificadas.
     
     Args:
         parent: Widget padre
@@ -517,55 +512,115 @@ def make_simple_card(parent, module_data, colors, on_click):
         on_click: Función al hacer clic en botón
     
     Returns:
-        tuple: (card_frame, desc_label, button)
+        tuple: (card_frame, desc_label, button, available)
     """
-    card = ttk.LabelFrame(parent, 
-                         text=module_data["title"], 
-                         padding=10,
-                         style="ModuleCard.TLabelframe")
-    
-    content_frame = ttk.Frame(card, style="Card.TFrame")
-    content_frame.pack(fill="both", expand=True, padx=2, pady=2)
-    
-    # Layout horizontal: descripción | botón
-    left_frame = ttk.Frame(content_frame, style="Card.TFrame")
-    left_frame.pack(side="left", fill="both", expand=True, padx=(0, 10))
-    
-    right_frame = ttk.Frame(content_frame, style="Card.TFrame")
-    right_frame.pack(side="right", padx=(10, 0))
-    
-    desc_label = create_rich_text_label(left_frame, module_data["desc"], "ModuleDesc.TLabel", 800, "left")
-    desc_label.pack(fill="both", expand=True, anchor="w")
-    
-    btn = create_styled_button(right_frame, module_data["btn"], on_click, colors)
-    btn.pack(anchor="e", padx=5, pady=5)
-    
-    return card, desc_label, btn
+    available = bool(inspection and inspection.available)
+    card = tk.Frame(
+        parent,
+        bg=colors["surface"],
+        highlightbackground=colors["border"],
+        highlightcolor=colors["border"],
+        highlightthickness=1,
+        bd=0,
+    )
 
-# =============================================================================================
-# DIÁLOGO DE CARGA
-# =============================================================================================
+    tk.Frame(card, width=5, bg=module_data.get("accent", colors["primary"])).pack(
+        side="left", fill="y"
+    )
+
+    badge = tk.Label(
+        card,
+        text=module_data["number"],
+        width=3,
+        height=2,
+        bg=module_data.get("accent", colors["primary"]),
+        fg="white",
+        font=("Segoe UI", 13, "bold"),
+    )
+    badge.pack(side="left", padx=(14, 12), pady=14)
+
+    content = tk.Frame(card, bg=colors["surface"])
+    content.pack(side="left", fill="both", expand=True, pady=10)
+
+    title_row = tk.Frame(content, bg=colors["surface"])
+    title_row.pack(fill="x")
+    tk.Label(
+        title_row,
+        text=module_data["title"],
+        bg=colors["surface"],
+        fg=colors["primary_dark"],
+        font=("Segoe UI", 12, "bold"),
+    ).pack(side="left")
+
+    version = inspection.observed_version if inspection else "—"
+    tk.Label(
+        title_row,
+        text=f"v{version}",
+        bg="#E7F2F5" if available else "#F1F3F4",
+        fg=colors["primary"] if available else colors["text_secondary"],
+        font=("Segoe UI", 8, "bold"),
+        padx=7,
+        pady=2,
+    ).pack(side="left", padx=(9, 0))
+    tk.Label(
+        title_row,
+        text=module_data.get("stage", "MÓDULO"),
+        bg="#F2F6F7",
+        fg=colors["text_secondary"],
+        font=("Segoe UI", 7, "bold"),
+        padx=7,
+        pady=2,
+    ).pack(side="left", padx=(6, 0))
+
+    tk.Label(
+        content,
+        text=module_data["flow"],
+        bg=colors["surface"],
+        fg=colors["primary"],
+        font=("Segoe UI", 8, "bold"),
+        anchor="w",
+    ).pack(fill="x", pady=(2, 1))
+
+    desc_label = tk.Label(
+        content,
+        text=module_data["desc"],
+        bg=colors["surface"],
+        fg=colors["text_secondary"],
+        font=("Segoe UI", 9),
+        anchor="w",
+        justify="left",
+        wraplength=720,
+    )
+    desc_label.pack(fill="x")
+
+    status_text = (
+        f"●  Disponible · versión {version} verificada"
+        if available
+        else f"●  No disponible · {inspection.error if inspection else 'sin información'}"
+    )
+    tk.Label(
+        content,
+        text=status_text,
+        bg=colors["surface"],
+        fg=colors["success"] if available else colors["error"],
+        font=("Segoe UI", 8),
+        anchor="w",
+    ).pack(fill="x", pady=(3, 0))
+
+    actions = tk.Frame(card, bg=colors["surface"])
+    actions.pack(side="right", padx=(12, 14), pady=12)
+    btn = create_styled_button(actions, module_data["btn"], on_click, colors)
+    btn.configure(state="normal" if available else "disabled")
+    btn.pack(anchor="e")
+
+    return card, desc_label, btn, available
+
+# Diálogo de carga
 
 class LoadingDialog(tk.Toplevel):
-    """
-    Diálogo modal con feedback visual durante el lanzamiento de módulos.
-    
-    Características:
-    - Progress bar animado
-    - Mensajes de estado actualizados cada 1.5s
-    - Centrado sobre ventana principal
-    - Modal (bloquea interacción con ventana padre)
-    """
+    """Muestra el estado de apertura de un módulo en un diálogo modal."""
     
     def __init__(self, parent, message="Abriendo módulo…", module_info=None):
-        """
-        Inicializa diálogo de carga.
-        
-        Args:
-            parent: Ventana padre
-            message: Mensaje inicial
-            module_info: Dict con icon, desc, name del módulo
-        """
         super().__init__(parent)
         self.title("Cargando CamTrapFlow")
         self.message = message
@@ -575,12 +630,7 @@ class LoadingDialog(tk.Toplevel):
         try:
             ico = resource_path("assets", "icon.ico")
             if ico.exists():
-                self.iconbitmap(default=str(ico))
-            png = resource_path("assets", "logo_humboldt.png")
-            if png.exists():
-                icon_img = tk.PhotoImage(file=str(png))
-                self.iconphoto(True, icon_img)
-                self._icon_img_ref = icon_img
+                self.iconbitmap(str(ico))
         except tk.TclError as e:
             logging.warning(f"Error al establecer iconos del diálogo: {e}")
         except Exception as e:
@@ -591,18 +641,19 @@ class LoadingDialog(tk.Toplevel):
         self.transient(parent)
         self.grab_set()
 
-        # Frame principal
-        main_frame = tk.Frame(self, bg="#f8f9fa", padx=24, pady=24)
+        main_frame = tk.Frame(self, bg="#f8f9fa", padx=28, pady=22)
         main_frame.pack(fill="both", expand=True)
 
-        # Icono del módulo
-        if self.module_info.get("icon"):
+        # Identificador del módulo, independiente de fuentes con emojis.
+        if self.module_info.get("label"):
             icon_label = tk.Label(
                 main_frame, 
-                text=self.module_info["icon"], 
-                font=("Segoe UI", 32),
-                bg="#f8f9fa",
-                fg="#2c3e50"
+                text=self.module_info["label"],
+                font=("Segoe UI", 14, "bold"),
+                bg="#17657A",
+                fg="white",
+                padx=12,
+                pady=7,
             )
             icon_label.pack(pady=(0, 12))
 
@@ -612,7 +663,9 @@ class LoadingDialog(tk.Toplevel):
             text=message, 
             font=("Segoe UI", 12, "bold"),
             bg="#f8f9fa",
-            fg="#2c3e50"
+            fg="#2c3e50",
+            wraplength=390,
+            justify="center",
         )
         self.main_label.pack(pady=(0, 8))
 
@@ -624,12 +677,11 @@ class LoadingDialog(tk.Toplevel):
                 font=("Segoe UI", 9),
                 bg="#f8f9fa",
                 fg="#7f8c8d",
-                wraplength=300,
+                wraplength=390,
                 justify="center"
             )
             desc_label.pack(pady=(0, 16))
 
-        # Progress bar
         self.pb = ttk.Progressbar(
             main_frame, 
             mode="indeterminate", 
@@ -643,44 +695,23 @@ class LoadingDialog(tk.Toplevel):
             text="Iniciando módulo, por favor espere...",
             font=("Segoe UI", 8),
             bg="#f8f9fa",
-            fg="#95a5a6"
+            fg="#607780",
+            wraplength=390,
+            justify="center",
         )
         self.status_label.pack()
 
         # Centrar sobre la ventana principal
         self.update_idletasks()
-        w, h = 400, 200 if self.module_info.get("desc") else 160
+        requested_w = max(460, main_frame.winfo_reqwidth() + 24)
+        requested_h = max(270, main_frame.winfo_reqheight() + 24)
+        w, h = requested_w, requested_h
         x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
         y = parent.winfo_rooty() + (parent.winfo_height() - h) // 2
         self.geometry(f"{w}x{h}+{x}+{y}")
         
         self.pb.start(8)
         
-        # Mensajes progresivos
-        self.status_messages = [
-            "Iniciando módulo...",
-            "Cargando componentes...",
-            "Preparando interfaz...",
-            "Finalizando carga..."
-        ]
-        self.status_index = 0
-        self.after(1000, self.update_status)
-
-    def update_status(self):
-        """Actualiza mensaje de estado cíclicamente cada 1.5s."""
-        try:
-            if hasattr(self, 'status_label'):
-                try:
-                    if self.status_label.winfo_exists():
-                        message = self.status_messages[self.status_index % len(self.status_messages)]
-                        self.status_label.configure(text=message)
-                        self.status_index = (self.status_index + 1) % len(self.status_messages)
-                        self.after(1500, self.update_status)
-                except tk.TclError:
-                    pass
-        except Exception as e:
-            logging.debug(f"Error en update_status: {e}")
-    
     def update_message(self, new_message: str):
         """Actualiza mensaje principal del diálogo."""
         try:
@@ -694,6 +725,15 @@ class LoadingDialog(tk.Toplevel):
                     logging.debug("Intento de actualizar mensaje en ventana cerrada")
         except Exception as e:
             logging.warning(f"Error al actualizar mensaje del diálogo: {e}")
+
+    def update_status_message(self, new_message: str):
+        """Presenta una observación real del proceso en curso."""
+        try:
+            if self.status_label.winfo_exists():
+                self.status_label.configure(text=new_message)
+                self.update_idletasks()
+        except tk.TclError:
+            logging.debug("Intento de actualizar el estado en una ventana cerrada")
 
     def close(self):
         """Cierra el diálogo y libera recursos."""
@@ -710,32 +750,15 @@ class LoadingDialog(tk.Toplevel):
         except tk.TclError as e:
             logging.warning(f"Error al cerrar ventana de diálogo: {e}")
 
-@contextmanager
-def loading_context(parent, message: str, module_info: dict = None):
-    """Context manager para diálogo de carga con gestión de botones."""
-    dlg = LoadingDialog(parent, message, module_info)
-    set_module_buttons_enabled(False)
-    logging.info(f"Mostrando diálogo de carga: {message}")
-    
-    try:
-        yield dlg
-    finally:
-        try:
-            dlg.close()
-        finally:
-            set_module_buttons_enabled(True)
-            logging.debug("Diálogo de carga cerrado")
-
-# =============================================================================================
-# LÓGICA DE LANZAMIENTO
-# =============================================================================================
+# Lanzamiento de módulos
 
 # Variables globales para gestión de estado
-module_buttons: list[ttk.Button] = []
+module_buttons: list[tuple[tk.Button, bool]] = []
 module_text_labels: list[ttk.Label] = []
 root: tk.Tk | None = None
 desc_label: ttk.Label | None = None
 cite_label: ttk.Label | None = None
+launch_registry = LaunchRegistry()
 
 def set_module_buttons_enabled(enabled: bool):
     """Habilita o deshabilita todos los botones de módulos."""
@@ -743,9 +766,9 @@ def set_module_buttons_enabled(enabled: bool):
     action = "habilitando" if enabled else "deshabilitando"
     logging.debug(f"Botones de módulos: {action}")
     
-    for b in module_buttons:
+    for button, available in module_buttons:
         try:
-            b.configure(state=state)
+            button.configure(state=state if available else "disabled")
         except tk.TclError as e:
             logging.warning(f"Error al cambiar estado del botón: {e}")
         except Exception as e:
@@ -760,112 +783,162 @@ def lanzar(exe_name: str, human_name: str = "módulo", module_info: dict = None)
         human_name: Nombre amigable para mensajes
         module_info: Dict con información del módulo (icon, desc, name)
     
-    Proceso:
-    1. Valida existencia del ejecutable
-    2. Muestra diálogo de carga
-    3. Lanza proceso con subprocess.Popen
-    4. Actualiza mensajes progresivamente
-    5. Cierra diálogo después del tiempo configurado
+    El diálogo se cierra cuando se detecta una ventana visible del proceso. También
+    informa cierres prematuros y tiempos de espera agotados sin bloquear Tkinter.
     """
     config = load_config()
-    durations = config.get("durations_ms", {})
-    
+    launch_config = config.get("launch", {})
+    timeout_seconds = max(
+        5.0, float(launch_config.get("readiness_timeout_ms", 60000)) / 1000.0
+    )
+    poll_interval = max(100, int(launch_config.get("poll_interval_ms", 200)))
     logging.info(f"Iniciando lanzamiento de: {exe_name}")
-    
-    p = exe_path(exe_name)
-    if not p.exists():
-        error_msg = f"No se encontró {exe_name}.\nBuscado en: {p.parent}"
-        logging.error(error_msg)
-        messagebox.showerror("Archivo no encontrado", error_msg)
+
+    try:
+        manifest_path = find_manifest()
+        spec = next(
+            item
+            for item in load_module_specs(manifest_path)
+            if item.target.casefold() == exe_name.casefold()
+        )
+    except (RuntimeConfigurationError, StopIteration) as error:
+        logging.error("Configuración de suite no válida: %s", error)
+        messagebox.showerror(
+            "Configuración incompleta",
+            f"No fue posible identificar {exe_name} en la instalación.\n\n{error}",
+        )
         return
 
-    # Preparar diálogo de carga
+    inspection = inspect_module(spec, manifest_path)
+    if not inspection.available:
+        logging.error("Módulo no disponible: %s (%s)", inspection.path, inspection.error)
+        messagebox.showerror(
+            "Módulo no disponible",
+            f"{spec.name} no está listo para ejecutarse.\n\n"
+            f"{inspection.error}\n\nRuta revisada:\n{inspection.path}",
+        )
+        return
+
+    active_monitor = launch_registry.active(spec.module_id)
+    if active_monitor is not None:
+        focus_window(active_monitor.window_handle)
+        messagebox.showinfo(
+            "Módulo ya abierto",
+            f"{spec.name} ya se encuentra en ejecución. No se abrirá una segunda instancia.",
+        )
+        return
+
     module_name = module_info.get("name", human_name) if module_info else human_name
-    loading_message = f"Cargando {module_name}..."
-    
+    loading_message = f"Abriendo {module_name}..."
     dlg = LoadingDialog(root, loading_message, module_info)
     set_module_buttons_enabled(False)
     logging.info(f"Mostrando diálogo de carga: {loading_message}")
-    
-    def _do_launch():
-        """Ejecuta el lanzamiento del proceso."""
+
+    def _finish_dialog() -> None:
         try:
-            dlg.update_message(f"Iniciando {module_name}...")
-            
-            # Lanzar proceso
-            process = subprocess.Popen(
-                [str(p)], 
-                cwd=str(p.parent),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
+            dlg.close()
+        finally:
+            set_module_buttons_enabled(True)
+
+    try:
+        monitor = launch_registry.start(spec.module_id, inspection.path, timeout_seconds)
+    except (OSError, subprocess.SubprocessError) as error:
+        logging.exception("No fue posible iniciar %s", spec.name)
+        _finish_dialog()
+        messagebox.showerror(
+            "No fue posible abrir el módulo",
+            f"{spec.name} no pudo iniciarse.\n\nDetalle técnico: {error}",
+        )
+        return
+
+    logging.info(
+        "Proceso iniciado: módulo=%s versión=%s PID=%s ruta=%s",
+        spec.name,
+        inspection.observed_version,
+        monitor.process.pid,
+        inspection.path,
+    )
+    dlg.update_status_message(
+        "Proceso iniciado. Esperando la ventana principal…"
+    )
+
+    def _poll_launch() -> None:
+        try:
+            update = monitor.poll()
+        except Exception as error:
+            logging.exception("Falló la supervisión del proceso %s", spec.name)
+            _finish_dialog()
+            messagebox.showerror(
+                "No fue posible verificar el inicio",
+                f"{spec.name} se inició, pero no fue posible comprobar su estado.\n\n{error}",
             )
-            logging.info(f"Proceso lanzado exitosamente: PID {process.pid}")
-            
-            root.after(800, lambda: dlg.update_message(f"{module_name} iniciado correctamente"))
-            
-            # Duración configurada por módulo (mínimo 3s)
-            duration = max(3000, durations.get(exe_name, 7000))
-            logging.debug(f"Esperando {duration}ms antes de cerrar diálogo")
-            
-            # Mensajes progresivos
-            root.after(1500, lambda: dlg.update_message(f"Cargando componentes de {module_name}..."))
-            root.after(duration - 1000, lambda: dlg.update_message(f"Abriendo ventana de {module_name}..."))
-            root.after(duration, _close_ok)
-            
-        except FileNotFoundError:
-            error_msg = f"Ejecutable no encontrado: {exe_name}"
-            logging.error(error_msg)
-            _close_err(error_msg)
-        except PermissionError:
-            error_msg = f"Sin permisos para ejecutar: {exe_name}"
-            logging.error(error_msg)
-            _close_err(error_msg)
-        except subprocess.SubprocessError as e:
-            error_msg = f"Error al lanzar proceso: {e}"
-            logging.error(error_msg)
-            _close_err(error_msg)
-        except Exception as e:
-            error_msg = f"Error inesperado: {e}"
-            logging.error(error_msg)
-            _close_err(error_msg)
+            return
 
-    def _close_ok():
-        """Cierra diálogo tras lanzamiento exitoso."""
-        logging.info(f"Lanzamiento completado: {exe_name}")
-        try:
-            dlg.close()
-        finally:
-            set_module_buttons_enabled(True)
-            logging.debug("Diálogo de carga cerrado")
+        if update.state is LaunchState.READY:
+            logging.info(
+                "Ventana lista: módulo=%s PID=%s tiempo=%.2fs HWND=%s",
+                spec.name,
+                update.pid,
+                update.elapsed_seconds,
+                update.window_handle,
+            )
+            dlg.update_message(f"{module_name} está listo")
+            dlg.update_status_message(
+                f"Ventana detectada en {update.elapsed_seconds:.1f} segundos."
+            )
+            root.after(350, _finish_dialog)
+            return
 
-    def _close_err(error_msg: str):
-        """Cierra diálogo y muestra error."""
-        try:
-            dlg.close()
-        finally:
-            set_module_buttons_enabled(True)
-            logging.debug("Diálogo de carga cerrado")
-            messagebox.showerror("Error al lanzar", f"No se pudo iniciar {exe_name}.\n{error_msg}")
+        if update.state is LaunchState.EARLY_EXIT:
+            logging.error(
+                "Cierre prematuro: módulo=%s PID=%s código=%s tiempo=%.2fs",
+                spec.name,
+                update.pid,
+                update.exit_code,
+                update.elapsed_seconds,
+            )
+            _finish_dialog()
+            messagebox.showerror(
+                "El módulo se cerró durante el inicio",
+                f"{spec.name} terminó antes de mostrar su ventana principal.\n\n"
+                f"Código de salida: {update.exit_code}.\n"
+                "Revise launcher.log para consultar el diagnóstico.",
+            )
+            return
 
-    root.after(50, _do_launch)
+        if update.state is LaunchState.TIMEOUT:
+            logging.warning(
+                "Tiempo de espera agotado: módulo=%s PID=%s tiempo=%.2fs",
+                spec.name,
+                update.pid,
+                update.elapsed_seconds,
+            )
+            _finish_dialog()
+            messagebox.showwarning(
+                "El inicio está tardando más de lo esperado",
+                f"{spec.name} continúa ejecutándose, pero CamTrapFlow no pudo confirmar "
+                f"su ventana después de {update.elapsed_seconds:.0f} segundos.\n\n"
+                "Espere unos instantes y revise la barra de tareas antes de intentarlo de nuevo.",
+            )
+            return
 
-# =============================================================================================
-# VENTANA PRINCIPAL
-# =============================================================================================
+        dlg.update_status_message(
+            "Iniciando el módulo. "
+            f"Tiempo transcurrido: {update.elapsed_seconds:.1f} s."
+        )
+        root.after(poll_interval, _poll_launch)
+
+    root.after(poll_interval, _poll_launch)
+
+# Ventana principal
 
 def main():
-    """
-    Función principal - inicializa y ejecuta la aplicación.
-    
-    Secuencia:
-    1. Setup logging y validación de recursos
-    2. Carga de configuración
-    3. Creación de ventana principal con estilos TTK
-    4. Construcción de interfaz (header, módulos, footer)
-    5. Configuración de dimensiones y posición
-    6. Inicio del bucle principal
-    """
-    # Inicialización
+    """Construye la interfaz, verifica los módulos e inicia Tk."""
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "InstitutoHumboldt.CamTrapFlow.Launcher"
+        )
+    enable_windows_dpi_awareness()
     setup_logging()
     
     resources_ok, missing = validate_resources()
@@ -880,7 +953,6 @@ def main():
     module_buttons = []
     module_text_labels = []
     
-    # Crear ventana principal
     root = tk.Tk()
     root.title(APP_TITLE)
     
@@ -896,93 +968,280 @@ def main():
     except Exception as e:
         logging.warning(f"Error al establecer icono: {e}")
 
-    # Frame principal
-    main_frame = ttk.Frame(root, style="Main.TFrame", padding=15)
-    main_frame.pack(fill="both", expand=True)
-    
-    # === HEADER ===
-    header_frame = ttk.Frame(main_frame, style="Main.TFrame")
-    header_frame.pack(fill="x", pady=(0, 12))
-    
-    title_label = ttk.Label(header_frame,
-                           text=APP_TITLE,
-                           style="Header.TLabel")
-    title_label.pack(pady=(0, 3))
-    
-    version_info = f"Versión {VERSION} • {DATE}"
-    version_label = ttk.Label(header_frame,
-                             text=version_info,
-                             style="Version.TLabel")
-    version_label.pack(pady=(0, 8))
-    
-    desc_label = create_rich_text_label(header_frame, APP_DESC, "SubHeader.TLabel", 1000, "center")
-    desc_label.pack(pady=(0, 8))
-    
-    note_label = create_rich_text_label(header_frame, NOTE_TEXT, "Note.TLabel", 900, "center")
-    note_label.pack(pady=(0, 10))
-    
-    separator = ttk.Separator(header_frame, orient='horizontal')
-    separator.pack(fill="x", pady=(8, 15), padx=40)
-    
-    # === MÓDULOS ===
-    modules_frame = ttk.Frame(main_frame, style="Main.TFrame")
-    modules_frame.pack(fill="both", expand=True)
-    
-    section_title = ttk.Label(modules_frame,
-                             text="Herramientas Disponibles",
-                             style="SectionHeader.TLabel")
-    section_title.pack(pady=(0, 10))
-    
-    # Generar tarjetas de módulos
-    for i, m in enumerate(MODULES):
-        card, txt_lbl, btn = make_simple_card(
-            modules_frame,
-            m,
-            colors,
-            on_click=lambda e=m["exe"], t=m["title"], info=m.get("loading_info", {}): lanzar(e, t, info)
+    try:
+        manifest_path = find_manifest()
+        inspections = {
+            item.spec.target: item
+            for item in (
+                inspect_module(spec, manifest_path)
+                for spec in load_module_specs(manifest_path)
+            )
+        }
+    except RuntimeConfigurationError as error:
+        logging.error("No fue posible verificar los módulos: %s", error)
+        inspections = {}
+
+    # El lienzo permite conservar la composición cuando Windows aumenta la escala.
+    canvas = tk.Canvas(root, bg=colors["background"], highlightthickness=0)
+    vertical_scroll = ttk.Scrollbar(root, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=vertical_scroll.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    vertical_scroll.pack(side="right", fill="y")
+    main_frame = tk.Frame(canvas, bg=colors["background"], padx=12, pady=10)
+    content_window = canvas.create_window((0, 0), window=main_frame, anchor="nw")
+
+    def update_scroll_region(_event=None) -> None:
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+    def resize_content(event) -> None:
+        main_frame.update_idletasks()
+        content_height = max(event.height, main_frame.winfo_reqheight())
+        canvas.itemconfigure(
+            content_window,
+            width=event.width,
+            height=content_height,
         )
-        card.pack(fill="x", pady=8, padx=12)
-        module_buttons.append(btn)
-        module_text_labels.append(txt_lbl)
-    
-    # === FOOTER ===
-    footer_frame = ttk.Frame(main_frame, style="Main.TFrame")
-    footer_frame.pack(fill="x", pady=(15, 0))
-    
-    separator2 = ttk.Separator(footer_frame, orient='horizontal')
-    separator2.pack(fill="x", pady=(0, 12), padx=40)
-    
-    cite_text = f"✍️ {CITATION}"
-    cite_label = create_rich_text_label(footer_frame, cite_text, "SubHeader.TLabel", 1200, "center")
-    cite_label.pack(pady=(0, 3))
+        wrap = max(360, event.width - 430)
+        for label in module_text_labels:
+            label.configure(wraplength=wrap)
+        update_scroll_region()
+
+    main_frame.bind("<Configure>", update_scroll_region)
+    canvas.bind("<Configure>", resize_content)
+    canvas.bind_all(
+        "<MouseWheel>",
+        lambda event: canvas.yview_scroll(int(-event.delta / 120), "units"),
+    )
+
+    header_frame = tk.Frame(
+        main_frame,
+        bg=colors["surface"],
+        highlightbackground=colors["border"],
+        highlightthickness=1,
+    )
+    header_frame.pack(fill="x", pady=(0, 7))
+
+    brand_mark = tk.Label(
+        header_frame,
+        text="CTF",
+        bg=colors["primary"],
+        fg="white",
+        font=("Segoe UI", 13, "bold"),
+        padx=12,
+        pady=9,
+    )
+    brand_mark.pack(side="left", padx=(14, 12), pady=10)
+
+    brand_text = tk.Frame(header_frame, bg=colors["surface"])
+    brand_text.pack(side="left", fill="x", expand=True, pady=8)
+    tk.Label(
+        brand_text,
+        text="CamTrapFlow",
+        bg=colors["surface"],
+        fg=colors["primary_dark"],
+        font=("Segoe UI", 18, "bold"),
+        anchor="w",
+    ).pack(fill="x")
+    tk.Label(
+        brand_text,
+        text=APP_DESC,
+        bg=colors["surface"],
+        fg=colors["text_secondary"],
+        font=("Segoe UI", 9),
+        anchor="w",
+    ).pack(fill="x")
+
+    tk.Label(
+        header_frame,
+        text=f"v{VERSION}  ·  {DATE}",
+        bg=colors["primary"],
+        fg="white",
+        font=("Segoe UI", 9, "bold"),
+        padx=11,
+        pady=7,
+    ).pack(side="right", padx=14)
+
+    flow_frame = tk.Frame(main_frame, bg="#E7F2F5", height=34)
+    flow_frame.pack(fill="x", pady=(0, 7))
+    flow_frame.pack_propagate(False)
+    tk.Label(
+        flow_frame,
+        text=(
+            "1  Prepare imágenes     ›     2  Estandarice datos     ›     "
+            "3  Explore y descargue resultados"
+        ),
+        bg="#E7F2F5",
+        fg=colors["primary_dark"],
+        font=("Segoe UI", 9),
+    ).pack(expand=True)
+
+    info_frame = tk.Frame(
+        main_frame,
+        bg="#F8FBFC",
+        highlightbackground=colors["border"],
+        highlightthickness=1,
+    )
+    info_frame.pack(fill="x", pady=(0, 7))
+    info_frame.grid_columnconfigure(1, weight=1)
+    tk.Frame(info_frame, width=4, bg=colors["primary_light"]).grid(
+        row=0, column=0, sticky="ns"
+    )
+    tk.Label(
+        info_frame,
+        text="Elija la herramienta que corresponda a su etapa de trabajo",
+        bg="#F8FBFC",
+        fg=colors["primary_dark"],
+        font=("Segoe UI", 10, "bold"),
+        anchor="w",
+    ).grid(row=0, column=1, sticky="ew", padx=12, pady=(7, 0))
+    tk.Label(
+        info_frame,
+        text=NOTE_TEXT,
+        bg="#F8FBFC",
+        fg=colors["text_secondary"],
+        font=("Segoe UI", 8),
+        anchor="w",
+    ).grid(row=1, column=1, sticky="ew", padx=12, pady=(0, 7))
+
+    modules_frame = tk.Frame(main_frame, bg=colors["background"])
+    modules_frame.pack(fill="both", expand=True)
+    heading_row = tk.Frame(modules_frame, bg=colors["background"])
+    heading_row.pack(fill="x", pady=(0, 3))
+    tk.Label(
+        heading_row,
+        text="Módulos de la suite",
+        bg=colors["background"],
+        fg=colors["primary_dark"],
+        font=("Segoe UI", 10, "bold"),
+    ).pack(side="left", padx=2)
+    available_count = sum(item.available for item in inspections.values())
+    tk.Label(
+        heading_row,
+        text=f"{available_count} de {len(MODULES)} disponibles",
+        bg=colors["background"],
+        fg=colors["success"] if available_count == len(MODULES) else colors["error"],
+        font=("Segoe UI", 8, "bold"),
+    ).pack(side="right", padx=2)
+
+    for module_data in MODULES:
+        inspection = inspections.get(module_data["exe"])
+        card, text_label, button, available = make_simple_card(
+            modules_frame,
+            module_data,
+            colors,
+            on_click=lambda e=module_data["exe"], t=module_data["title"], info=module_data.get("loading_info", {}): lanzar(e, t, info),
+            inspection=inspection,
+        )
+        card.pack(fill="x", pady=3)
+        module_buttons.append((button, available))
+        module_text_labels.append(text_label)
+
+    footer_frame = tk.Frame(main_frame, bg=colors["background"])
+    footer_frame.pack(fill="x", pady=(5, 0))
+    ttk.Separator(footer_frame, orient="horizontal").pack(fill="x", pady=(0, 4))
+
+    footer_content = tk.Frame(footer_frame, bg=colors["background"])
+    footer_content.pack(fill="x")
+    footer_content.grid_columnconfigure(1, weight=1)
+    # Variante recortada y remuestreada con Lanczos para evitar el pixelado que
+    # produce ``PhotoImage.subsample`` sobre el logotipo institucional.
+    footer_logo = scaled_photo(
+        resource_path("assets", "logo_humboldt_footer.png"), 96
+    )
+    if footer_logo:
+        logo_label = tk.Label(footer_content, image=footer_logo, bg=colors["background"])
+        logo_label.image = footer_logo
+        logo_label.grid(row=0, column=0, sticky="nw", padx=(2, 10), pady=2)
+    citation_label = tk.Label(
+        footer_content,
+        text=f"Cita sugerida: {CITATION}",
+        bg=colors["background"],
+        fg=colors["text_secondary"],
+        font=("Segoe UI", 10),
+        justify="left",
+        anchor="w",
+        width=1,
+        wraplength=700,
+    )
+    citation_label.grid(row=0, column=1, sticky="nsew", pady=2)
+
+    def copy_citation():
+        root.clipboard_clear()
+        root.clipboard_append(CITATION)
+        root.update_idletasks()
+        copy_citation_button.configure(text="Cita copiada")
+        root.after(1800, lambda: copy_citation_button.configure(text="Copiar cita"))
+
+    footer_actions = tk.Frame(footer_content, bg=colors["background"])
+    footer_actions.grid(row=0, column=2, sticky="ne", padx=(12, 2))
+
+    copy_citation_button = tk.Button(
+        footer_actions,
+        text="Copiar cita",
+        command=copy_citation,
+        font=("Segoe UI", 8),
+        bg=colors["background"],
+        fg=colors["primary"],
+        activebackground=colors["surface"],
+        activeforeground=colors["primary_dark"],
+        relief="solid",
+        borderwidth=1,
+        padx=10,
+        pady=4,
+        cursor="hand2",
+    )
+    copy_citation_button.pack(fill="x")
+    ttk.Button(
+        footer_actions,
+        text="Licencia de CamTrapFlow",
+        command=lambda: show_license(root),
+    ).pack(fill="x", pady=(4, 0))
+
+    def resize_footer(event=None) -> None:
+        """Reserva el ancho de las acciones y ajusta la cita sin recortarlas."""
+        footer_content.update_idletasks()
+        available = (
+            footer_content.winfo_width()
+            - footer_actions.winfo_reqwidth()
+            - (footer_logo.width() if footer_logo else 0)
+            - 48
+        )
+        citation_label.configure(wraplength=max(260, available))
+
+    footer_content.bind("<Configure>", resize_footer)
+    root.after_idle(resize_footer)
 
     # Configuración de ventana
     w = window_config.get("default_width", 980)
-    h = window_config.get("default_height", 640)
+    h = window_config.get("default_height", 720)
     min_w = window_config.get("min_width", 860)
-    min_h = window_config.get("min_height", 580)
+    min_h = window_config.get("min_height", 640)
     
-    root.geometry(f"{w}x{h}")
-    root.minsize(min_w, min_h)
-    
-    # Centrar en pantalla
     root.update_idletasks()
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    w = min(w, max(900, sw - 40))
+    h = min(h, max(620, sh - 80))
+    min_w = min(min_w, w)
+    min_h = min(min_h, h)
+    root.geometry(f"{w}x{h}")
+    root.minsize(min_w, min_h)
+
+    # Centrar dentro del área útil sin cortar el pie.
     x = int((sw - w) / 2)
-    y = int((sh - h) / 2.4)
+    y = max(10, int((sh - h) / 2.3))
     root.geometry(f"+{x}+{y}")
+    if sys.platform == "win32":
+        root.state("zoomed")
+        if ico.is_file():
+            set_windows_window_icon(root, ico)
     
     logging.info(f"Ventana configurada: {w}x{h} en posición ({x}, {y})")
     logging.info("Iniciando bucle principal de la aplicación")
     
-    # Bucle principal
     root.mainloop()
     
     logging.info("Aplicación cerrada")
 
-# =============================================================================================
-# PUNTO DE ENTRADA
-# =============================================================================================
 
 if __name__ == "__main__":
     main()

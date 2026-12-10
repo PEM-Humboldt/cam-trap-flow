@@ -1,0 +1,30 @@
+CamTrapFlow 1.1.0
+=================
+
+CamTrapFlow.exe contiene el launcher y los tres módulos de la suite. No requiere
+instalación. Abra el archivo y seleccione la herramienta que desea utilizar.
+
+Los módulos se extraen temporalmente durante la ejecución y sus datos se procesan
+de forma local en el equipo.
+
+Versiones incluidas
+-------------------
+- CamTrapFlow: 1.1.0
+- Img2WI: 1.1.0
+- WI2CamtrapDP: 1.1.0
+- WIsualization: 1.1.0
+
+Licencia y fuentes
+------------------
+CamTrapFlow.exe se ofrece gratuitamente bajo GNU GPL versión 3. El código
+propio de CamTrapFlow se ofrece bajo GNU GPL versión 3 o posterior. Puede
+redistribuirlo y modificarlo bajo los términos de la licencia. Se entrega sin garantía.
+Consulte LICENSE.txt y COPYRIGHT.txt. En el launcher también puede abrir
+«Licencia de CamTrapFlow». Los componentes de terceros se describen en
+THIRD_PARTY_NOTICES.txt y en Licencias-de-terceros.
+
+En la misma carpeta oficial de Google Drive de esta versión encontrará el
+manual, el SHA-256, CamTrapFlow-1.1.0-Fuentes.zip y Fuentes-de-terceros.
+El ZIP contiene el código correspondiente al ejecutable y las instrucciones
+de compilación.
+

@@ -1,37 +1,36 @@
 THIRD-PARTY NOTICES — CamTrapFlow (CTF)
 ========================================
 
-CamTrapFlow is licensed under the MIT License (see LICENSE). The packaged
-application and/or the development environment redistribute or depend on the
-third-party components listed below, each under its own license. This file is
-provided for attribution and license-compliance purposes. Where a component is
-redistributed in binary form inside a release, its corresponding license text
-is included with that release.
+CamTrapFlow's own source code is licensed under GNU GPL v3 or later (see
+LICENSE and COPYRIGHT). The Windows executable is distributed under GNU GPL v3
+with PyQt5. Third-party components retain their own license terms. The
+download folder includes applicable license texts and corresponding source
+for the components that require it.
 
 -------------------------------------------------------------------------------
 FFmpeg
 -------------------------------------------------------------------------------
 - Used by: Module 1 (Img2WI) for video decoding/frame extraction.
 - Project: https://ffmpeg.org
-- License: FFmpeg is licensed under the LGPL v2.1+ or GPL v2+ depending on the
-  specific build and enabled components. The redistributed binary build and its
-  exact license must be stated here. Recommended static x64 builds:
-  https://www.gyan.dev/ffmpeg/builds/
-- Note: when redistributing the FFmpeg binary, include FFmpeg's license file and
-  state the build/version used. Do not relicense FFmpeg under MIT.
+- FFmpeg binaries are not stored in the public CamTrapFlow repository.
+  Developers obtain them locally according to Modulo1_Img2WI/README.md.
+- The CamTrapFlow 1.1.0 release candidate includes the project's Windows x64
+  build of FFmpeg 8.1.4, configured with --enable-gpl and --enable-version3.
+  This binary is licensed under GNU GPL v3 or later.
+- See docs/DISTRIBUCION_WINDOWS.md for the build recipe and the corresponding
+  source, configuration and notices to provide with the public release.
 
 -------------------------------------------------------------------------------
 PyQt5 (Qt for Python bindings)
 -------------------------------------------------------------------------------
-- Used by: Launcher and all modules (graphical interface).
+- Used by: Modules 1, 2 and 3 (graphical interfaces). The launcher uses Tkinter.
 - Project: https://www.riverbankcomputing.com/software/pyqt/
 - License: GPL v3 OR commercial license from Riverbank Computing. Qt itself is
   LGPL v3 / commercial.
-- Note: distributing an application that links PyQt5 under GPL v3 imposes GPL
-  obligations on the combined binary distribution. Review this before publishing
-  the release; either comply with GPL v3 for the distributed binary or obtain a
-  commercial PyQt license. The MIT license applies to CamTrapFlow's own source
-  code, not to the bundled PyQt/Qt components.
+- Note: PyQt5 is not available under LGPL. The current build uses PyQt5 5.15.11
+  from its GPL distribution. A public executable release must therefore use
+  GPLv3-compatible terms or be rebuilt under an appropriate Riverbank commercial
+  license. PyQt and Qt retain their respective license terms.
 
 -------------------------------------------------------------------------------
 Frictionless (frictionless-py)
@@ -41,11 +40,21 @@ Frictionless (frictionless-py)
 - License: MIT.
 
 -------------------------------------------------------------------------------
-wiutils
+piexif
 -------------------------------------------------------------------------------
-- Used by: Module 1 (Img2WI) and Wildlife Insights data handling.
-- Project: https://github.com/PEM-Humboldt/wiutils
-- License: Apache-2.0 (verify against the installed version).
+- Used by: Module 1 (Img2WI) to write per-frame EXIF DateTimeOriginal metadata
+  into images extracted from videos.
+- Project: https://github.com/hMatoba/Piexif
+- License: MIT.
+
+-------------------------------------------------------------------------------
+Pillow
+-------------------------------------------------------------------------------
+- Used by: Module 1 (Img2WI) build tooling only — PyInstaller uses it to
+  convert the PNG application icon to .ico during the Windows executable
+  build. Not used at application runtime.
+- Project: https://python-pillow.org
+- License: HPND.
 
 -------------------------------------------------------------------------------
 pandas / numpy / python-dateutil / pytz
@@ -79,9 +88,8 @@ Camtrap Data Package (Camtrap-DP) specification and JSON schemas
 -------------------------------------------------------------------------------
 - Used by: Module 2 (WI2CamtrapDP) — bundled schemas under camtrapdp/schemas/.
 - Project: https://camtrap-dp.tdwg.org
-- License: the Camtrap-DP specification is published by TDWG; verify and state
-  the applicable license/version for the bundled schemas.
+- Bundled schemas: Camtrap DP 1.0.2, MIT, copyright (c) 2021 Camtrap DP
+  Development Team. See Modulo2_WI2CamtrapDP/camtrapdp/schemas/LICENSE.txt.
 
-NOTE: Versions and exact licenses should be verified against the dependencies
-actually installed/bundled (see each module's requirements.txt) before each
-public release.
+NOTE: The versions listed correspond to the dependencies bundled in
+CamTrapFlow 1.1.0 (see each module's requirements.txt).

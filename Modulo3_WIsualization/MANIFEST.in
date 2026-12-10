@@ -3,11 +3,15 @@
 # Incluir archivos de documentación
 include README.md
 include LICENSE
+include COPYRIGHT
+include LICENSE-MIT-HISTORICA.txt
+include THIRD_PARTY_NOTICES.txt
 
 # Incluir archivos de configuración
 include requirements.txt
+include requirements-build.txt
 include pyproject.toml
-include build.spec
+include WIsualization.spec
 
 # Incluir todos los recursos de la aplicación
 recursive-include src/humboldt_viz/resources *

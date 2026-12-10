@@ -1,0 +1,37 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CamTrapFlow: launcher",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}\\Launcher_CamTrapFlow_CTF\\Lanzador.py",
+      "cwd": "${workspaceFolder}\\Launcher_CamTrapFlow_CTF",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Módulo 1: Img2WI",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.main",
+      "cwd": "${workspaceFolder}\\Modulo1_Img2WI",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Módulo 2: WI2CamtrapDP",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}\\Modulo2_WI2CamtrapDP\\app.py",
+      "cwd": "${workspaceFolder}\\Modulo2_WI2CamtrapDP",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Módulo 3: WIsualization",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}\\Modulo3_WIsualization\\run_gui.py",
+      "cwd": "${workspaceFolder}\\Modulo3_WIsualization",
+      "console": "integratedTerminal"
+    }
+  ]
+}

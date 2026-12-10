@@ -1,0 +1,104 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "CamTrapFlow: preparar entorno",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\setup_dev_environment.ps1"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "CamTrapFlow: ejecutar pruebas",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Img2WI",
+        "WI2CamtrapDP",
+        "WIsualization: gráficas",
+        "WIsualization: filtros y diálogos"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Img2WI",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_*.py"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}\\Modulo1_Img2WI",
+        "env": {
+          "QT_QPA_PLATFORM": "offscreen",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "WI2CamtrapDP",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_*.py"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}\\Modulo2_WI2CamtrapDP",
+        "env": {
+          "QT_QPA_PLATFORM": "offscreen",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "WIsualization: gráficas",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "tests/check_visualizations.py"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}\\Modulo3_WIsualization",
+        "env": {
+          "QT_QPA_PLATFORM": "offscreen",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "WIsualization: filtros y diálogos",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "tests/check_filters_and_dialogs.py"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}\\Modulo3_WIsualization",
+        "env": {
+          "QT_QPA_PLATFORM": "offscreen",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    }
+  ]
+}

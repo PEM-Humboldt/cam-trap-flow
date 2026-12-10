@@ -1,82 +1,70 @@
-"""
-WIsualization - Motor de Visualización Científica con Matplotlib
-=================================================================
+"""Gráficas científicas y estilos visuales de WIsualization."""
 
-Funciones especializadas para generar visualizaciones científicas de alta calidad
-de datos de fototrampeo. Implementa métodos estadísticos avanzados y mejores
-prácticas en visualización de datos ecológicos.
-
-Visualizaciones implementadas:
-    1. Curvas de acumulación de especies:
-       - Suavizado semilogarítmico según Ugland et al. (2003)
-       - Intervalos de confianza mediante bootstrap de primeras apariciones
-       - Métricas de ajuste (R²) y diagnósticos de calidad
-    
-    2. Rangos temporales de deployments:
-       - Visualización de esfuerzo de muestreo por sitio
-       - Cronología de operación de cámaras trampa
-       - Detección de gaps temporales
-    
-    3. Patrones de actividad circadiana:
-       - Kernel Density Estimation (KDE) para suavizado de densidad
-       - Análisis de ritmos diarios y nocturnos
-       - Comparación multi-especie
-    
-    4. Matrices de presencia/ausencia:
-       - Análisis espaciotemporal de ocupación
-       - Detección de patrones de movimiento
-       - Visualización tipo heatmap
-
-Metodología científica:
-    - Aplicación de modelos estadísticos robustos
-    - Manejo de datos faltantes y outliers
-    - Visualizaciones siguiendo estándares de publicación científica
-    - Código documentado con referencias bibliográficas
-
-Módulo: core/plots_mpl.py
-Autores: Cristian C. Acevedo, Angélica Díaz-Pulido
-Organización: Instituto Humboldt - Programa de Evaluación y Monitoreo
-Versión: 1.0.0
-Última actualización: 24 de diciembre de 2025
-Licencia: Ver LICENSE
-
-Referencias bibliográficas:
-    - Ugland, K. I., Gray, J. S., & Ellingsen, K. E. (2003). The species-accumulation 
-      curve and estimation of species richness. Journal of Animal Ecology, 72(5), 888-897.
-    - Efron, B., & Tibshirani, R. J. (1994). An Introduction to the Bootstrap. 
-      Chapman & Hall/CRC.
-"""
+import colorsys
+import logging
+import warnings
 
 import numpy as np
 import pandas as pd
-from scipy.stats import gaussian_kde
+from scipy.interpolate import PchipInterpolator
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-from matplotlib.widgets import Cursor
+from matplotlib.colors import LinearSegmentedColormap, Normalize, to_hex, to_rgb
+from matplotlib.patches import Patch
+from matplotlib.text import Text
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-# Importación condicional para suavizado de curvas
-try:
-    from scipy.ndimage import gaussian_filter1d
-except ImportError:
-    # Fallback si scipy.ndimage no está disponible
-    gaussian_filter1d = None
+from .number_format import format_number, format_percent
+from .sampling_completeness import SampleCoverage, estimate_sample_coverage
+from .visualization_catalog import VISUALIZATIONS
 
 
-# =====================================================================================
-# FUNCIONES DE UTILIDAD Y FORMATO
-# =====================================================================================
+# Paleta común de CamTrapFlow.
+PRIMARY = "#168AAD"
+PRIMARY_DARK = "#0B5563"
+ACCENT = "#E68A2E"
+GRID = "#DCE5E8"
+TEXT = "#24333A"
+MUTED = "#60727A"
+SURFACE = "#F8FAFB"
+SERIES_COLORS = (
+    "#168AAD", "#E07A3F", "#6A4C93", "#2A9D8F", "#C44536",
+    "#577590", "#8A9A5B", "#B56576", "#4D908E", "#F2A541",
+)
+LOGGER = logging.getLogger(__name__)
+
+
+def scientific_name_text(name: str) -> str:
+    """Formatea un nombre científico para insertarlo dentro de texto de Matplotlib."""
+    escapes = str.maketrans({
+        " ": r"\ ", "_": r"\_", "{": r"\{", "}": r"\}",
+        "$": r"\$", "%": r"\%", "#": r"\#", "^": r"\text{^}", "\\": r"\backslash ",
+    })
+    return r"$\mathit{" + str(name).translate(escapes) + "}$"
+
+
+def _stable_color_map(identifiers) -> dict[str, str]:
+    """Asigna colores estables y armónicos a una colección de identificadores."""
+    identifiers = sorted({str(value) for value in identifiers if pd.notna(value)})
+    colors: dict[str, str] = {}
+    golden_ratio = 0.618033988749895
+    for index, identifier in enumerate(identifiers):
+        hue = (0.53 + index * golden_ratio) % 1.0
+        saturation = 0.50 + 0.06 * (index % 3)
+        lightness = 0.50 + 0.035 * ((index // 3) % 3)
+        rgb = colorsys.hls_to_rgb(hue, lightness, saturation)
+        colors[identifier] = to_hex(rgb)
+    return colors
+
+
+def _contrast_text_color(color: str) -> str:
+    """Escoge texto oscuro o claro según la luminancia del fondo."""
+    red, green, blue = to_rgb(color)
+    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    return "#172A32" if luminance >= 0.54 else "white"
 
 def _show_error_message(ax, message: str):
-    """
-    Muestra un mensaje de error consistente en el área de graficación.
-    
-    Esta función limpia el eje y presenta un mensaje de error centrado
-    con formato visual consistente para todas las gráficas.
-    
-    Args:
-        ax (matplotlib.axes.Axes): Eje donde mostrar el mensaje
-        message (str): Texto del mensaje de error a mostrar
-    """
+    """Muestra un error dentro del área de visualización."""
     ax.clear()
     ax.axis("off")
     ax.text(0.5, 0.5, message, ha="center", va="center", 
@@ -85,108 +73,184 @@ def _show_error_message(ax, message: str):
 
 
 def _safe_tight_layout(fig):
-    """
-    Aplica tight_layout de forma segura con sistema de respaldo.
-    
-    Intenta optimizar el espaciado automático de la figura. Si falla
-    (común con gráficas complejas), usa un espaciado manual predefinido.
-    
-    Args:
-        fig (matplotlib.figure.Figure): Figura a la que aplicar el layout
-    """
+    """Ajusta el espaciado de la figura con un respaldo manual."""
     try:
-        fig.tight_layout(pad=1.0)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="Tight layout not applied.*",
+                category=UserWarning,
+            )
+            fig.tight_layout(rect=(0, 0.045, 1, 0.985), pad=1.0)
     except Exception:
-        # Si tight_layout falla, usar layout manual como respaldo
-        fig.subplots_adjust(left=0.1, bottom=0.1, right=0.9, top=0.9)
+        fig.subplots_adjust(left=0.1, bottom=0.12, right=0.96, top=0.9)
+
+
+# Proporción permitida (ancho/alto) para las gráficas exportadas. En pantalla la figura
+# toma la forma de la ventana; al exportar se usa un tamaño estándar para que la imagen
+# no quede demasiado ancha o alta según el monitor de quien la genera.
+EXPORT_WIDTH_INCHES = 11.0
+EXPORT_MIN_RATIO = 1.35
+EXPORT_MAX_RATIO = 1.9
+
+
+def save_figure_for_export(fig, filename, *, dpi: int = 300) -> None:
+    """Guarda la figura con proporciones estándar y restaura el tamaño de pantalla."""
+    original_size = fig.get_size_inches().copy()
+    width, height = original_size
+    ratio = min(max(width / height, EXPORT_MIN_RATIO), EXPORT_MAX_RATIO)
+    try:
+        fig.set_size_inches(EXPORT_WIDTH_INCHES, EXPORT_WIDTH_INCHES / ratio, forward=False)
+        _safe_tight_layout(fig)
+        fig.savefig(filename, dpi=dpi, bbox_inches="tight", facecolor="white", edgecolor="none")
+    finally:
+        fig.set_size_inches(*original_size, forward=False)
+        _safe_tight_layout(fig)
 
 
 def _prettify(ax, title: str, xlabel: str, ylabel: str, enable_cursor=True):
-    """
-    Aplica estilo científico estándar a las gráficas.
+    """Aplica el estilo visual común a un eje."""
+    ax.set_title(title, fontsize=12.5, fontweight="bold", color=TEXT, pad=12, loc="left")
+    ax.set_xlabel(xlabel, fontsize=10.5, color=TEXT, labelpad=7)
+    ax.set_ylabel(ylabel, fontsize=10.5, color=TEXT, labelpad=7)
     
-    Configura títulos, etiquetas, grillas y estilo visual consistente
-    para todas las visualizaciones del módulo.
-    
-    Args:
-        ax (matplotlib.axes.Axes): Eje a formatear
-        title (str): Título principal de la gráfica
-        xlabel (str): Etiqueta del eje X
-        ylabel (str): Etiqueta del eje Y
-        enable_cursor (bool): Si habilitar cursor interactivo (no usado actualmente)
-    """
-    # Configurar títulos y etiquetas
-    ax.set_title(title, fontsize=12, fontweight="600", pad=15)
-    ax.set_xlabel(xlabel, fontsize=10)
-    ax.set_ylabel(ylabel, fontsize=10)
-    
-    # Configurar grilla y bordes para aspecto científico
-    ax.grid(True, alpha=0.3, linestyle='--')
+    ax.grid(True, color=GRID, linewidth=0.8, linestyle="-", alpha=0.85)
+    ax.set_axisbelow(True)
     ax.spines["top"].set_visible(False)      # Quitar borde superior
     ax.spines["right"].set_visible(False)    # Quitar borde derecho
     
-    # Mejorar apariencia general
-    ax.tick_params(axis='both', which='major', labelsize=9)
-    ax.set_facecolor('#fafbfc')  # Fondo ligeramente gris
+    ax.tick_params(axis="both", which="major", labelsize=9.5, colors=MUTED)
+    ax.set_facecolor(SURFACE)
+    ax.figure.set_facecolor("white")
 
 
-def plot_accumulation_curve_mpl(images: pd.DataFrame, deployments: pd.DataFrame, ax, 
-                               confidence_interval=False, smooth_curve=True):
-    """
-    Genera curva de acumulación de especies con opciones avanzadas de análisis.
-    
-    PROPÓSITO:
-    Esta función crea visualizaciones de cómo se acumulan las especies nuevas
-    a lo largo del tiempo en un estudio de fototrampeo. Es fundamental para
-    evaluar la eficiencia del muestreo y estimar la riqueza total de especies.
-    
-    METODOLOGÍA CIENTÍFICA:
-    - Curva básica: Cuenta especies únicas acumuladas por fecha
-    - Suavizado semilogarítmico: Aplica modelo S = a*ln(t+1) + b según Ugland et al. (2003)
-    - Intervalos de confianza: Bootstrap de fechas de primera aparición (método innovador)
-    
-    PROCESO PASO A PASO:
-    1. Validación y limpieza de datos (timestamps y nombres científicos)
-    2. Construcción del rango completo de fechas desde el estudio
-    3. Cálculo de especies acumuladas día por día
-    4. Aplicación opcional de suavizado semilogarítmico
-    5. Cálculo opcional de intervalos de confianza bootstrap
-    6. Renderizado final con formato científico
-    
-    Args:
-        images (pd.DataFrame): DataFrame con registros de especies. Debe contener:
-                              - 'timestamp': Fecha/hora de cada registro
-                              - 'scientific_name': Nombre científico de cada especie
-        deployments (pd.DataFrame): DataFrame con información de deployments (usado para validación)
-        ax (matplotlib.axes.Axes): Eje donde dibujar la gráfica
-        confidence_interval (bool): Si True, calcula y muestra intervalos de confianza del 95%
-        smooth_curve (bool): Si True, aplica suavizado semilogarítmico; si False, muestra curva discreta
-    
-    Returns:
-        None: La función modifica directamente el eje proporcionado
-        
-    Efectos Secundarios:
-        - Imprime estadísticas del proceso en consola
-        - Modifica el eje matplotlib proporcionado
-        - Puede mostrar advertencias sobre calidad de intervalos de confianza
-    
-    Excepciones:
-        - Muestra mensaje de error si faltan datos válidos
-        - Captura y reporta errores en suavizado o intervalos de confianza
-    """
+def _style_legend(ax, *, location="best", columns=1):
+    """Aplica una leyenda compacta y coherente, si existen series etiquetadas."""
+    handles, labels = ax.get_legend_handles_labels()
+    if not handles:
+        return None
+    legend = ax.legend(
+        handles,
+        labels,
+        loc=location,
+        ncol=max(1, columns),
+        frameon=True,
+        fancybox=True,
+        framealpha=0.96,
+        fontsize=8,
+        borderpad=0.6,
+        labelspacing=0.5,
+    )
+    legend.get_frame().set_facecolor("white")
+    legend.get_frame().set_edgecolor("#C8D5DA")
+    return legend
+
+
+def _add_context_note(ax, text: str, *, position="right"):
+    """Añade una nota breve de alcance sin competir con el título principal."""
+    x = 0.99 if position == "right" else 0.01
+    align = "right" if position == "right" else "left"
+    ax.text(
+        x,
+        1.015,
+        text,
+        transform=ax.transAxes,
+        ha=align,
+        va="bottom",
+        fontsize=8,
+        color=MUTED,
+    )
+
+
+def _format_date_axis(ax) -> None:
+    """Aplica el formato institucional de fecha dd/mm/aaaa."""
+    locator = mdates.AutoDateLocator(minticks=3, maxticks=8)
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m/%Y"))
+    ax.tick_params(axis="x", labelrotation=18)
+
+
+def accumulation_confidence_band(
+    images: pd.DataFrame,
+    date_range: pd.DatetimeIndex,
+    *,
+    iterations: int = 300,
+    seed: int = 2026,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Estima un IC del 95 % centrado mediante bootstrap de deployments."""
+    required = {"deployment_id", "scientific_name", "date"}
+    if images.empty or not required.issubset(images.columns) or len(date_range) < 2:
+        return None
+    frame = images.dropna(subset=list(required)).copy()
+    frame["deployment_id"] = frame["deployment_id"].astype(str)
+    frame["scientific_name"] = frame["scientific_name"].astype(str)
+    frame["date"] = pd.to_datetime(frame["date"], errors="coerce").dt.normalize()
+    frame = frame.dropna(subset=["date"])
+    unit_codes, units = pd.factorize(frame["deployment_id"], sort=True)
+    species_codes, species = pd.factorize(frame["scientific_name"], sort=True)
+    if len(units) < 2 or len(species) == 0:
+        return None
+
+    first_date = date_range[0].normalize()
+    day_codes = (frame["date"] - first_date).dt.days.to_numpy(dtype=int)
+    valid_days = (day_codes >= 0) & (day_codes < len(date_range))
+    first_detection = np.full(
+        (len(units), len(species)),
+        len(date_range),
+        dtype=np.int32,
+    )
+    np.minimum.at(
+        first_detection,
+        (unit_codes[valid_days], species_codes[valid_days]),
+        day_codes[valid_days],
+    )
+
+    rng = np.random.default_rng(seed)
+    curves = np.empty((iterations, len(date_range)), dtype=float)
+    for iteration in range(iterations):
+        sampled_units = rng.integers(0, len(units), size=len(units))
+        sampled_first_dates = first_detection[sampled_units].min(axis=0)
+        detected_days = sampled_first_dates[sampled_first_dates < len(date_range)]
+        daily_first_detections = np.bincount(
+            detected_days,
+            minlength=len(date_range),
+        )
+        curves[iteration] = np.cumsum(daily_first_detections)
+
+    observed_first_dates = first_detection.min(axis=0)
+    observed_days = observed_first_dates[observed_first_dates < len(date_range)]
+    observed = np.cumsum(
+        np.bincount(observed_days, minlength=len(date_range))
+    ).astype(float)
+    standard_error = curves.std(axis=0, ddof=1 if iterations > 1 else 0)
+    raw_margin = np.minimum(1.96 * standard_error, observed)
+
+    # La riqueza acumulada y ambos límites deben ser no decrecientes. Limitar
+    # cuánto cambia el margen entre días conserva esa propiedad y mantiene la
+    # curva observada exactamente en el centro del intervalo.
+    margin = np.zeros_like(raw_margin)
+    margin[0] = raw_margin[0]
+    for index in range(1, len(raw_margin)):
+        richness_change = observed[index] - observed[index - 1]
+        minimum_margin = max(0.0, margin[index - 1] - richness_change)
+        maximum_margin = min(observed[index], margin[index - 1] + richness_change)
+        margin[index] = np.clip(raw_margin[index], minimum_margin, maximum_margin)
+
+    lower = observed - margin
+    upper = observed + margin
+    return lower, upper
+
+
+def plot_accumulation_curve_mpl(
+    images: pd.DataFrame, deployments: pd.DataFrame, ax,
+    confidence_interval=False, smooth_curve=True, *, coverage: SampleCoverage | None = None,
+):
+    """Grafica la riqueza acumulada, su tendencia y el IC bootstrap opcional."""
     try:
-        # =============================================================================
-        # PASO 1: PREPARACIÓN Y VALIDACIÓN DE DATOS
-        # =============================================================================
-        
-        images = images.copy()  # Evitar modificar el DataFrame original
+        images = images.copy()
         images["timestamp"] = pd.to_datetime(images["timestamp"], errors="coerce")
-        
-        # Validación exhaustiva de la calidad de los datos
         valid_timestamps = images["timestamp"].notna()
         valid_names = images["scientific_name"].notna() & (images["scientific_name"] != "")
-        
-        # Verificar que tenemos datos mínimos para generar la curva
         if not valid_timestamps.any():
             _show_error_message(ax, "No hay timestamps válidos en los datos de imágenes")
             return
@@ -195,44 +259,30 @@ def plot_accumulation_curve_mpl(images: pd.DataFrame, deployments: pd.DataFrame,
             _show_error_message(ax, "No hay nombres científicos válidos en los datos")
             return
         
-        # Filtrar solo registros con datos completos y extraer fecha normalizada
         images = images[valid_timestamps & valid_names]
-        images["date"] = images["timestamp"].dt.normalize()  # Solo fecha, sin hora
+        images["date"] = images["timestamp"].dt.normalize()
 
-        # Verificación final de que tenemos datos para trabajar
         if images.empty:
             _show_error_message(ax, "No quedan datos válidos después de la limpieza")
             return
 
-        # =============================================================================
-        # PASO 2: CONSTRUCCIÓN DE LA CURVA DE ACUMULACIÓN BÁSICA
-        # =============================================================================
-        
-        # Crear rango completo de fechas desde el inicio hasta el final del estudio
         start = images["date"].min()
         end = images["date"].max()
         date_range = pd.date_range(start, end, freq="D")
 
-        # Agrupar especies únicas por día (conjunto matemático para evitar duplicados)
         by_day = images.groupby("date")["scientific_name"].apply(lambda s: set(s.dropna().astype(str)))
-        
-        # Calcular acumulación día por día: cada día suma especies nuevas al total
         richness_discrete = []
-        seen = set()  # Conjunto acumulativo de todas las especies vistas hasta la fecha
+        seen = set()
         for d in date_range:
-            seen |= by_day.get(d, set())  # Unión de conjuntos (agregar especies nuevas)
-            richness_discrete.append(len(seen))  # Contar total de especies únicas
+            seen |= by_day.get(d, set())
+            richness_discrete.append(len(seen))
 
-        # Aplicar suavizado semilogarítmico siguiendo Ugland et al. (2003)
         days_numeric = np.arange(len(date_range))
-        
-        # Método 1: Curva semilogarítmica suavizada (si está habilitado)
         if smooth_curve and len(richness_discrete) > 3:
             try:
-                # Ajuste semilog: S = a * ln(t + 1) + b
-                log_days = np.log(days_numeric + 1)  # +1 para evitar ln(0)
+                log_days = np.log(days_numeric + 1)
                 
-                # Regresión robusta usando percentiles para evitar outliers
+                # Ajusta la tendencia por mínimos cuadrados sobre el logaritmo del tiempo.
                 valid_mask = np.array(richness_discrete) > 0
                 if valid_mask.sum() > 3:
                     coeffs = np.polyfit(log_days[valid_mask], 
@@ -258,463 +308,289 @@ def plot_accumulation_curve_mpl(images: pd.DataFrame, deployments: pd.DataFrame,
                     richness_smooth = np.maximum(richness_smooth, 0)
                     
                     # Gráfica de curva suavizada principal
-                    ax.plot(date_smooth, richness_smooth, linewidth=3.2, 
-                           label="Curva suavizada (semilog)", color='#2E86AB', alpha=0.9)
-                    ax.fill_between(date_smooth, richness_smooth, alpha=0.12, color='#2E86AB')
-                    
-                    # Mostrar puntos de datos originales como referencia
-                    ax.scatter(date_range[::max(1, len(date_range)//20)], 
-                             [richness_discrete[i] for i in range(0, len(richness_discrete), 
-                                                                 max(1, len(date_range)//20))],
-                             s=35, alpha=0.7, color='#FF6B35', zorder=5, 
-                             label="Datos observados")
-                    
-                    # Calcular R² del ajuste
-                    r_squared = 1 - np.sum((np.array(richness_discrete)[valid_mask] - 
-                                          (a * log_days[valid_mask] + b))**2) / \
-                                    np.sum((np.array(richness_discrete)[valid_mask] - 
-                                          np.mean(richness_discrete))**2)
-                    
-                    # Añadir información del modelo en el título
-                    model_info = f"(R² = {r_squared:.3f})"
+                    ax.plot(date_smooth, richness_smooth, linewidth=2.6,
+                           label="Curva suavizada (semilog)", color=PRIMARY, alpha=0.95)
+                    observed = np.asarray(richness_discrete)[valid_mask]
+                    variance = np.square(observed - observed.mean()).sum()
+                    model_info = ""
+                    if variance > 0:
+                        residuals = observed - (a * log_days[valid_mask] + b)
+                        r_squared = 1 - np.square(residuals).sum() / variance
+                        model_info = f"(R² = {format_number(r_squared, 3)})"
                     
                 else:
-                    # Fallback a curva original
-                    ax.plot(date_range, richness_discrete, linewidth=2.8, 
-                           label="Riqueza acumulada", color='#2E86AB', alpha=0.9)
+                    ax.plot(date_range, richness_discrete, linewidth=2.5,
+                           label="Riqueza acumulada", color=PRIMARY, alpha=0.95)
                     model_info = ""
                     
             except Exception as e:
-                print(f"Error en suavizado semilog: {e}")
-                # Fallback a curva original
-                ax.plot(date_range, richness_discrete, linewidth=2.8, 
-                       label="Riqueza acumulada", color='#2E86AB', alpha=0.9)
+                LOGGER.warning("No fue posible aplicar el suavizado semilogarítmico: %s", e)
+                ax.plot(date_range, richness_discrete, linewidth=2.5,
+                       label="Riqueza acumulada", color=PRIMARY, alpha=0.95)
                 model_info = ""
         else:
             # Curva discreta original (sin suavizado)
-            ax.plot(date_range, richness_discrete, linewidth=2.8, 
-                   label="Riqueza acumulada", color='#2E86AB', marker='o', 
-                   markersize=3, alpha=0.9)
-            ax.fill_between(date_range, richness_discrete, alpha=0.15, color='#2E86AB')
+            ax.plot(date_range, richness_discrete, linewidth=2.5,
+                   label="Riqueza acumulada", color=PRIMARY, alpha=0.9)
             model_info = "(curva discreta)"
 
-        # Intervalos de confianza específicos para curvas de acumulación
-        if confidence_interval and len(richness_discrete) > 5 and len(images) > 20:
-            try:
-                # NUEVO MÉTODO: Bootstrap de fechas de primera aparición
-                # Más apropiado para curvas de acumulación que dependen del orden temporal
-                bootstrap_curves = []
-                n_bootstrap = 300
-                
-                print(f"Calculando IC para {len(images)} observaciones en {len(date_range)} días...")
-                
-                # Obtener todas las especies únicas y sus fechas de primera aparición
-                species_list = list(images['scientific_name'].unique())
-                first_appearances = {}
-                
-                for species in species_list:
-                    species_data = images[images['scientific_name'] == species]
-                    first_date = species_data['date'].min()
-                    first_appearances[species] = first_date
-                
-                print(f"Especies encontradas: {len(species_list)}")
-                
-                # Bootstrap remuestreando las fechas de primera aparición
-                for bootstrap_iter in range(n_bootstrap):
-                    # Crear una versión bootstrap de las primeras apariciones
-                    bootstrap_first_appearances = {}
-                    
-                    for species in species_list:
-                        # Para cada especie, decidir si aparece en este bootstrap (probabilístico)
-                        # y si aparece, asignar una fecha aleatoria dentro del período de estudio
-                        original_first_date = first_appearances[species]
-                        
-                        # Calcular probabilidad de aparición basada en cuándo apareció originalmente
-                        # Especies que aparecieron temprano tienen mayor probabilidad de aparecer temprano
-                        days_from_start = (original_first_date - date_range[0]).days
-                        total_days = len(date_range)
-                        
-                        # Probabilidad decreciente con el tiempo
-                        appearance_prob = 1.0  # Todas las especies aparecen en bootstrap
-                        
-                        if np.random.random() < appearance_prob:
-                            # Asignar fecha bootstrap con distribución sesgada hacia la fecha original
-                            # 70% cerca de la fecha original, 30% uniforme en el período
-                            if np.random.random() < 0.7:
-                                # Bootstrap cerca de la fecha original (±20% del período total)
-                                window_size = max(1, total_days // 5)
-                                min_day = max(0, days_from_start - window_size)
-                                max_day = min(total_days - 1, days_from_start + window_size)
-                                bootstrap_day = np.random.randint(min_day, max_day + 1)
-                            else:
-                                # Bootstrap uniforme en todo el período
-                                bootstrap_day = np.random.randint(0, total_days)
-                            
-                            bootstrap_date = date_range[bootstrap_day]
-                            bootstrap_first_appearances[species] = bootstrap_date
-                    
-                    # Calcular curva de acumulación bootstrap
-                    sample_richness = []
-                    for d in date_range:
-                        # Contar especies que ya habían aparecido en o antes de esta fecha
-                        species_by_date = sum(1 for species, first_date in bootstrap_first_appearances.items() 
-                                            if first_date <= d)
-                        sample_richness.append(species_by_date)
-                    
-                    # Verificar monotonicidad (por construcción debería serlo)
-                    for i in range(1, len(sample_richness)):
-                        if sample_richness[i] < sample_richness[i-1]:
-                            sample_richness[i] = sample_richness[i-1]
-                    
-                    bootstrap_curves.append(sample_richness)
-                
-                if len(bootstrap_curves) >= 100:
-                    bootstrap_array = np.array(bootstrap_curves)
-                    
-                    # Calcular intervalos de confianza
-                    lower = np.percentile(bootstrap_array, 2.5, axis=0)
-                    upper = np.percentile(bootstrap_array, 97.5, axis=0)
-                    
-                    # Asegurar monotonicidad en los intervalos
-                    for i in range(1, len(lower)):
-                        lower[i] = max(lower[i], lower[i-1])
-                        upper[i] = max(upper[i], upper[i-1])
-                    
-                    # Estadísticas de diagnóstico
-                    mean_curve = np.mean(bootstrap_array, axis=0)
-                    
-                    # Verificar cobertura
-                    points_within = np.sum((np.array(richness_discrete) >= lower) & 
-                                         (np.array(richness_discrete) <= upper))
-                    coverage = points_within / len(richness_discrete)
-                    
-                    print(f"Bootstrap completado: {len(bootstrap_curves)} iteraciones")
-                    print(f"Cobertura empírica: {coverage:.1%}")
-                    
-                    # Mostrar IC si la cobertura es aceptable (más permisivo para este tipo de datos)
-                    if coverage >= 0.60:  # 60% es aceptable para curvas de acumulación
-                        # Suavizado muy ligero para mejor visualización
-                        if len(date_range) > 50 and gaussian_filter1d is not None:
-                            sigma = len(date_range) / 100  # Suavizado mínimo
-                            lower = gaussian_filter1d(lower, sigma=sigma)
-                            upper = gaussian_filter1d(upper, sigma=sigma)
-                            
-                            # Mantener monotonicidad después del suavizado
-                            for i in range(1, len(lower)):
-                                lower[i] = max(lower[i], lower[i-1])
-                                upper[i] = max(upper[i], upper[i-1])
-                        
-                        # Asegurar límites razonables
-                        lower = np.maximum(lower, 0)
-                        upper = np.minimum(upper, len(species_list))
-                        
-                        # Dibujar intervalos
-                        ax.fill_between(date_range, lower, upper, alpha=0.3, color='#B0C4DE', 
-                                       label="IC 95% (bootstrap)", zorder=1)
-                        
-                        # Líneas de límites
-                        ax.plot(date_range, lower, '--', alpha=0.7, color='#778899', linewidth=1.2)
-                        ax.plot(date_range, upper, '--', alpha=0.7, color='#778899', linewidth=1.2)
-                        
-                        print(f"IC mostrado con cobertura: {coverage:.1%}")
-                        
-                    else:
-                        print(f"IC no mostrado: cobertura muy baja ({coverage:.1%})")
-                        print("Se requiere más variabilidad en los datos para IC confiables")
-                        
-                        # Mostrar IC aproximado basado en varianza empírica
-                        std_curve = np.std(bootstrap_array, axis=0)
-                        approx_lower = mean_curve - 1.96 * std_curve
-                        approx_upper = mean_curve + 1.96 * std_curve
-                        
-                        # Asegurar monotonicidad y límites
-                        for i in range(1, len(approx_lower)):
-                            approx_lower[i] = max(approx_lower[i], approx_lower[i-1])
-                            approx_upper[i] = max(approx_upper[i], approx_upper[i-1])
-                        
-                        approx_lower = np.maximum(approx_lower, 0)
-                        approx_upper = np.minimum(approx_upper, len(species_list))
-                        
-                        ax.fill_between(date_range, approx_lower, approx_upper, alpha=0.2, color='#D3D3D3', 
-                                       label="IC 95% (aproximado)", zorder=1)
-                        
-                        print("Mostrando IC aproximado basado en varianza del bootstrap")
-                
-                else:
-                    print(f"Warning: Insuficientes curvas bootstrap válidas ({len(bootstrap_curves)} < 100)")
-                
-            except Exception as e:
-                print(f"Error calculando intervalos de confianza: {e}")
-                import traceback
-                traceback.print_exc()
+        sample = np.linspace(0, len(date_range) - 1, min(21, len(date_range)), dtype=int)
+        ax.scatter(
+            date_range[sample], np.asarray(richness_discrete)[sample],
+            s=28, alpha=0.85, color=ACCENT, edgecolor="white", linewidth=0.6,
+            zorder=5, label="Datos observados",
+        )
 
-        # Mejoras visuales siguiendo mejores prácticas
-        title = f"Curva de acumulación de especies {model_info}"
+        confidence_upper = None
+        if confidence_interval:
+            confidence = accumulation_confidence_band(images, date_range)
+            if confidence is not None:
+                lower, upper = confidence
+                confidence_upper = upper
+                ax.fill_between(
+                    date_range,
+                    lower,
+                    upper,
+                    alpha=0.22,
+                    color="#78C7DB",
+                    label="Intervalo de confianza del 95 %",
+                    zorder=1,
+                )
+                ax.plot(date_range, lower, linestyle="--", color=MUTED, linewidth=0.9)
+                ax.plot(date_range, upper, linestyle="--", color=MUTED, linewidth=0.9)
+            else:
+                LOGGER.info(
+                    "No se calculó el intervalo de confianza: se requieren al menos "
+                    "dos eventos de muestreo con registros incluidos."
+                )
+        title = VISUALIZATIONS["accumulation"][0]
         _prettify(ax, title, "Fecha", "Riqueza de especies (S)")
+        context_parts = [
+            f"{format_number(len(date_range))} días",
+        ]
+        if model_info:
+            context_parts.append(model_info.strip("()"))
+        _add_context_note(ax, " • ".join(context_parts))
 
-        # Formato de fechas optimizado
-        ax.xaxis.set_major_locator(mdates.AutoDateLocator())
-        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(ax.xaxis.get_major_locator()))
+        _format_date_axis(ax)
         
         # Ajustar límites Y para mejor visualización
         if len(richness_discrete) > 0:
-            max_richness = max(richness_discrete)
-            ax.set_ylim(0, max_richness * 1.1)
+            max_richness = float(max(richness_discrete))
+            if confidence_upper is not None and len(confidence_upper):
+                max_richness = max(max_richness, float(np.nanmax(confidence_upper)))
+            ax.set_ylim(0, max(1, max_richness * 1.12))
+            ax.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=7))
         
-        # Leyenda mejorada
-        legend = ax.legend(frameon=True, loc='lower right', fancybox=True, shadow=True)
-        legend.get_frame().set_facecolor('#ffffff')
-        legend.get_frame().set_alpha(0.9)
+        _style_legend(ax, location="lower right")
         
-        # Márgenes optimizados
         ax.margins(x=0.01, y=0.02)
         
-        # Información estadística adicional en texto
-        if len(richness_discrete) > 1:
-            final_richness = richness_discrete[-1]
-            total_days = len(date_range)
-            rate = final_richness / total_days if total_days > 0 else 0
-            
-            info_text = f"Total: {final_richness} especies\n{total_days} días\nTasa: {rate:.2f} sp/día"
-            ax.text(0.02, 0.98, info_text, transform=ax.transAxes, fontsize=9,
-                   verticalalignment='top', bbox=dict(boxstyle="round,pad=0.3", 
-                   facecolor="lightblue", alpha=0.8))
+        final_richness = richness_discrete[-1]
+        rate = final_richness / len(date_range)
+        coverage = coverage if coverage is not None else estimate_sample_coverage(images, deployments)
+        coverage_text = (
+            "N/D" if coverage.percent is None
+            else format_percent(coverage.percent, 1)
+        )
+        info_text = (
+            f"Riqueza final  {format_number(final_richness)}\n"
+            f"Tasa media  {format_number(rate, 2)} especies/día\n"
+            f"Cobertura muestral (Chao y Jost)  {coverage_text}"
+        )
+        ax.text(0.02, 0.98, info_text, transform=ax.transAxes, fontsize=9,
+                color=TEXT, verticalalignment="top", bbox=dict(
+                    boxstyle="round,pad=0.45", facecolor="white",
+                    edgecolor="#C8D5DA", alpha=0.95))
         
     except Exception as e:
         _show_error_message(ax, f"Error al generar curva de acumulación: {str(e)}")
 
 
+class _OperatingDurationLabel(Text):
+    """Dibuja la duración cuando cabe en su franja al tamaño actual."""
+
+    def __init__(self, bar, days, **kwargs):
+        self.bar = bar
+        super().__init__(
+            bar.get_x() + bar.get_width() / 2, bar.get_y() + bar.get_height() / 2,
+            f"{days} d", ha="center", va="center", clip_on=True, in_layout=False, **kwargs,
+        )
+
+    def draw(self, renderer):
+        bar_box = self.bar.get_window_extent(renderer)
+        label_box = self.get_window_extent(renderer)
+        if label_box.width + 2 <= bar_box.width and label_box.height + 1 <= bar_box.height:
+            super().draw(renderer)
+
+
 def plot_site_dates_mpl(deployments: pd.DataFrame, ax):
-    """
-    Genera gráfica de rangos temporales de deployments por sitio.
-    
-    PROPÓSITO:
-    Visualiza cuándo estuvo activo cada deployment de cámara trampa,
-    mostrando el esfuerzo de muestreo temporal y espacial del estudio.
-    
-    FUNCIONALIDAD:
-    - Cada línea horizontal representa un deployment específico
-    - La longitud de la línea muestra la duración del deployment
-    - Los puntos en los extremos marcan las fechas de inicio y fin
-    - Los deployments se ordenan cronológicamente por fecha de inicio
-    
-    Args:
-        deployments (pd.DataFrame): Datos de deployments con columnas:
-                                  - deployment_id: Identificador único
-                                  - start_date: Fecha de inicio
-                                  - end_date: Fecha de finalización
-        ax (matplotlib.axes.Axes): Eje donde dibujar la gráfica
-    """
+    """Grafica la operación de cada cámara dentro de su estación de muestreo."""
     try:
-        # =============================================================================
-        # PREPARACIÓN DE DATOS TEMPORALES
-        # =============================================================================
         deployments = deployments.copy()
-        # Convertir fechas a formato datetime, marcando inválidas como NaT
         deployments["start_date"] = pd.to_datetime(deployments["start_date"], errors="coerce")
         deployments["end_date"] = pd.to_datetime(deployments["end_date"], errors="coerce")
-
-        # Filtrar solo registros con datos completos de fechas e ID
         df = deployments.dropna(subset=["deployment_id", "start_date", "end_date"]).copy()
-        
         if df.empty:
-            _show_error_message(ax, "No hay deployments con fechas válidas")
+            _show_error_message(ax, "No hay eventos de muestreo con fechas de operación utilizables")
             return
-        
-        # =============================================================================
-        # ORGANIZACIÓN Y POSICIONAMIENTO VERTICAL
-        # =============================================================================
-        # Ordenar por fecha de inicio para secuencia cronológica lógica
-        df = df.sort_values("start_date")
-        ids = df["deployment_id"].astype(str).unique()
 
-        # Asignar posición vertical a cada deployment (eje Y)
-        y_positions = {d: i for i, d in enumerate(ids)}
-        
-        # =============================================================================
-        # DIBUJAR LÍNEAS TEMPORALES Y MARCADORES
-        # =============================================================================
-        for _, row in df.iterrows():
-            y = y_positions[row["deployment_id"]]
-            # Línea horizontal que muestra la duración del deployment
-            ax.hlines(y, row["start_date"], row["end_date"], linewidth=3)
-            # Puntos que marcan inicio y fin del período
-            ax.plot([row["start_date"], row["end_date"]], [y, y], "o", markersize=4)
+        df["deployment_id"] = df["deployment_id"].astype(str)
+        if "placename" in df.columns:
+            stations = df["placename"].astype("string").str.strip()
+        else:
+            stations = pd.Series(pd.NA, index=df.index, dtype="string")
+        fallback = "Estación " + df["deployment_id"].astype("string")
+        df["sampling_station"] = stations.mask(stations.isna() | stations.eq(""), fallback)
+        df = df.sort_values(
+            ["sampling_station", "start_date", "end_date", "deployment_id"]
+        ).reset_index(drop=True)
 
-        # =============================================================================
-        # CONFIGURACIÓN DE EJES Y FORMATO
-        # =============================================================================
-        ax.set_yticks(list(y_positions.values()))
-        ax.set_yticklabels(list(y_positions.keys()))
-        _prettify(ax, "Rangos de fechas por deployment", "Fecha", "Deployment")
+        station_order = (
+            df.groupby("sampling_station", observed=True)["start_date"]
+            .min()
+            .sort_values()
+            .index.astype(str)
+            .tolist()
+        )
+        station_positions = {station: index for index, station in enumerate(station_order)}
+        lane_by_row: dict[int, int] = {}
+        lane_count_by_station: dict[str, int] = {}
+        for station, group in df.groupby("sampling_station", sort=False, observed=True):
+            lane_ends: list[pd.Timestamp] = []
+            for row_index, row in group.sort_values("start_date").iterrows():
+                lane = next(
+                    (
+                        index
+                        for index, lane_end in enumerate(lane_ends)
+                        if row["start_date"] > lane_end
+                    ),
+                    len(lane_ends),
+                )
+                if lane == len(lane_ends):
+                    lane_ends.append(row["end_date"])
+                else:
+                    lane_ends[lane] = max(lane_ends[lane], row["end_date"])
+                lane_by_row[row_index] = lane
+            lane_count_by_station[str(station)] = max(1, len(lane_ends))
 
-        # Formato inteligente de fechas en eje X
-        ax.xaxis.set_major_locator(mdates.AutoDateLocator())
-        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(ax.xaxis.get_major_locator()))
-        ax.grid(True, axis="x", alpha=0.3)  # Grilla vertical para fechas
-        ax.margins(x=0.02, y=0.05)  # Márgenes pequeños para mejor aprovechamiento
-        
+        y_values = []
+        heights = []
+        for row_index, row in df.iterrows():
+            station = str(row["sampling_station"])
+            lane_count = lane_count_by_station[station]
+            offsets = np.linspace(-0.27, 0.27, lane_count) if lane_count > 1 else [0.0]
+            y_values.append(station_positions[station] + float(offsets[lane_by_row[row_index]]))
+            heights.append(min(0.58, 0.68 / lane_count))
+        y_values = np.asarray(y_values, dtype=float)
+
+        starts = mdates.date2num(df["start_date"].dt.to_pydatetime())
+        ends = mdates.date2num(df["end_date"].dt.to_pydatetime())
+        inclusive_days = np.maximum(ends - starts + 1, 1)
+        bar_widths = np.maximum(ends - starts, 0.18)
+        station_colors = _stable_color_map(df["sampling_station"])
+        colors = [station_colors[station] for station in df["sampling_station"]]
+        for position in range(len(station_order)):
+            if position % 2 == 0:
+                ax.axhspan(position - 0.48, position + 0.48, color="#EEF5F7", zorder=0)
+        bars = ax.barh(
+            y_values,
+            bar_widths,
+            left=starts,
+            height=heights,
+            color=colors,
+            edgecolor="white",
+            linewidth=0.8,
+            alpha=0.95,
+            zorder=2,
+        )
+        label_size = max(5.2, 7.2 - max(0, len(df) - 30) * 0.035)
+        for bar, duration, color in zip(bars, inclusive_days, colors):
+            ax.add_artist(_OperatingDurationLabel(
+                bar, int(duration),
+                fontsize=label_size,
+                color=_contrast_text_color(color),
+                fontweight="bold",
+                zorder=4,
+            ))
+
+        ax.set_yticks(range(len(station_order)), labels=station_order, fontsize=7.5)
+        _prettify(
+            ax,
+            VISUALIZATIONS["ranges"][0],
+            "Fecha",
+            "Estación de muestreo",
+        )
+        total_days = int((df["end_date"].max() - df["start_date"].min()).days) + 1
+        _add_context_note(
+            ax,
+            f"{format_number(df['deployment_id'].nunique())} eventos de muestreo • "
+            f"{format_number(total_days)} días",
+        )
+
+        _format_date_axis(ax)
+        ax.invert_yaxis()
+        ax.grid(False, axis="y")
+        ax.grid(True, axis="x", color=GRID, linewidth=0.8, alpha=0.9)
+        ax.margins(x=0.02, y=0.03)
+
     except Exception as e:
         _show_error_message(ax, f"Error al generar gráfica de sitios: {str(e)}")
 
 
-def plot_activity_hours_mpl(images: pd.DataFrame, names, ax, class_col=None, class_filter="Todos"):
-    """
-    Genera gráficas de densidad de actividad temporal (patrones circadianos).
-    
-    PROPÓSITO:
-    Analiza los patrones de actividad diaria de las especies, mostrando
-    a qué horas del día cada especie es más activa. Fundamental para
-    estudios de comportamiento y ecología temporal.
-    
-    METODOLOGÍA:
-    - Extrae la hora de cada registro fotográfico
-    - Aplica Kernel Density Estimation (KDE) para suavizar los datos
-    - Genera curvas de densidad continuas que muestran probabilidad de actividad
-    
-    INTERPRETACIÓN:
-    - Picos altos = horas de mayor actividad
-    - Valles = períodos de baja actividad  
-    - Curvas anchas = actividad dispersa en el tiempo
-    - Curvas estrechas = actividad concentrada en pocas horas
-    
-    Args:
-        images (pd.DataFrame): Registros con 'timestamp' y 'scientific_name'
-        names (list): Lista de nombres científicos a analizar
-        ax (matplotlib.axes.Axes): Eje donde dibujar las curvas
-        class_col (str, opcional): Nombre de columna de clase taxonómica
-        class_filter (str): Filtro de clase aplicado (para el título)
-    """
-    try:
-        # =============================================================================
-        # PREPARACIÓN DE DATOS TEMPORALES
-        # =============================================================================
-        images = images.copy()
-        images["timestamp"] = pd.to_datetime(images["timestamp"], errors="coerce")
-        
-        # Validar que tenemos timestamps válidos para calcular horas
-        if images["timestamp"].isna().all():
-            _show_error_message(ax, "No hay timestamps válidos para calcular horas")
-            return
-            
-        # Extraer solo la hora (0-23) de cada timestamp
-        images["hour"] = images["timestamp"].dt.hour
-        
-        if not names:
-            _show_error_message(ax, "No se han seleccionado especies")
-            return
-
-        # =============================================================================
-        # GENERACIÓN DE CURVAS DE DENSIDAD POR ESPECIE
-        # =============================================================================
-        # Rango continuo de horas para curvas suaves (1000 puntos de 0 a 24)
-        x_range = np.linspace(0, 24, 1000)
-        dibujado = False
-
-        for name in names:
-            # Obtener todas las horas de actividad de esta especie
-            horas = images[images["scientific_name"] == name]["hour"].dropna().to_numpy()
-            
-            # Verificar que tenemos suficientes datos para KDE
-            if len(horas) > 1 and np.unique(horas).size > 1:
-                try:
-                    # Kernel Density Estimation: crea curva suave de probabilidad
-                    kde = gaussian_kde(horas)
-                    y = kde(x_range)
-                    
-                    # Dibujar curva con nombre científico en cursiva (notación LaTeX)
-                    ax.plot(x_range, y, label=f"${name}$", linewidth=2.2)
-                    ax.fill_between(x_range, y, alpha=0.12)  # Área sombreada bajo la curva
-                    dibujado = True
-                    
-                except Exception as e:
-                    print(f"Error en KDE para {name}: {e}")
-                    continue
-
-        # =============================================================================
-        # CONFIGURACIÓN FINAL Y FORMATO
-        # =============================================================================
-        titulo = "Densidad de horas de actividad por especie"
-        if class_filter not in ("", "Todos"):
-            titulo += f" — {class_filter}"
-        _prettify(ax, titulo, "Hora", "Densidad")
-        
-        # Configurar eje X para horas del día (0-24)
-        ax.set_xlim(0, 24)
-        ax.set_xticks(range(0, 25, 2))  # Marcas cada 2 horas
-        
-        if dibujado:
-            ax.legend(loc="upper right", frameon=False)
-        else:
-            _show_error_message(ax, "Sin datos suficientes para generar densidades.\nSe requieren al menos 2 registros por especie.")
-            
-    except Exception as e:
-        _show_error_message(ax, f"Error al generar gráfica de actividad: {str(e)}")
-
-
 def plot_presence_absence_mpl(images: pd.DataFrame, deployments: pd.DataFrame, name: str, ax,
                               class_col=None, class_filter="Todos", date_start=None, date_end=None):
-    """
-    Genera matriz de presencia/ausencia temporal por deployment.
-    
-    PROPÓSITO:
-    Visualiza cuándo y dónde se detectó una especie específica a lo largo
-    del tiempo y entre diferentes deployments. Esencial para analizar
-    patrones espaciotemporales de ocupación de habitat.
-    
-    INTERPRETACIÓN:
-    - Eje Y: Cada fila representa un deployment diferente
-    - Eje X: Progresión temporal (fechas del estudio)  
-    - Colores: Blanco = ausencia, Color = presencia
-    - Patrones: Permite identificar movimientos, estacionalidad, preferencias de habitat
-    
-    FUNCIONALIDAD:
-    - Crea matriz binaria (0/1) para presencia/ausencia por día
-    - Permite filtrar rango temporal específico
-    - Ordena deployments para mejor interpretación visual
-    - Incluye barra de color para interpretar la escala
-    
-    Args:
-        images (pd.DataFrame): Registros de especies con timestamp y deployment_id
-        deployments (pd.DataFrame): Información de deployments para contexto
-        name (str): Nombre científico de la especie a analizar
-        ax (matplotlib.axes.Axes): Eje donde dibujar la matriz
-        class_col (str, opcional): Columna de clase taxonómica (no usado directamente)
-        class_filter (str): Filtro de clase aplicado (para el título)
-        date_start (pd.Timestamp, opcional): Fecha inicial del rango a mostrar
-        date_end (pd.Timestamp, opcional): Fecha final del rango a mostrar
-    """
+    """Superpone las detecciones sobre el periodo operativo de cada cámara."""
     try:
         if not name or name.strip() == "":
             _show_error_message(ax, "No se ha especificado una especie válida")
             return
-            
+
         images = images.copy()
-        images = images[images["scientific_name"] == name]
+        images = images.loc[images["scientific_name"].eq(name)].copy()
 
         if images.empty:
-            _show_error_message(ax, f"No se encontraron registros para la especie: {name}")
+            _show_error_message(
+                ax, f"No se encontraron registros para {scientific_name_text(name)}"
+            )
             return
 
         images["timestamp"] = pd.to_datetime(images["timestamp"], errors="coerce")
-        
-        # Validar timestamps
         if images["timestamp"].isna().all():
             _show_error_message(ax, "No hay timestamps válidos para esta especie")
             return
-            
         images["date"] = images["timestamp"].dt.normalize()
 
-        # Rango base (deployments → fallback a images)
-        dep_start = pd.to_datetime(deployments["start_date"], errors="coerce").min()
-        dep_end   = pd.to_datetime(deployments["end_date"],   errors="coerce").max()
+        deployment_frame = deployments.copy()
+        deployment_frame["start_date"] = pd.to_datetime(
+            deployment_frame["start_date"], errors="coerce"
+        ).dt.normalize()
+        deployment_frame["end_date"] = pd.to_datetime(
+            deployment_frame["end_date"], errors="coerce"
+        ).dt.normalize()
+        deployment_frame = deployment_frame.dropna(
+            subset=["deployment_id", "start_date", "end_date"]
+        ).copy()
+        if deployment_frame.empty:
+            _show_error_message(ax, "No hay estaciones de muestreo con periodos válidos")
+            return
+        deployment_frame["deployment_id"] = deployment_frame["deployment_id"].astype(str)
+        if "placename" in deployment_frame.columns:
+            stations = deployment_frame["placename"].astype("string").str.strip()
+        else:
+            stations = pd.Series(pd.NA, index=deployment_frame.index, dtype="string")
+        fallback = "Estación " + deployment_frame["deployment_id"].astype("string")
+        deployment_frame["sampling_station"] = stations.mask(
+            stations.isna() | stations.eq(""), fallback
+        )
+
+        dep_start = deployment_frame["start_date"].min()
+        dep_end = deployment_frame["end_date"].max()
         img_start = images["date"].min()
-        img_end   = images["date"].max()
+        img_end = images["date"].max()
 
         start = dep_start if pd.notna(dep_start) else img_start
-        end   = dep_end   if pd.notna(dep_end)   else img_end
-
-        # Aplicar filtro de fecha (si viene desde la UI)
+        end = dep_end if pd.notna(dep_end) else img_end
         if isinstance(date_start, pd.Timestamp):
             start = max(start, date_start)
         if isinstance(date_end, pd.Timestamp):
@@ -724,54 +600,506 @@ def plot_presence_absence_mpl(images: pd.DataFrame, deployments: pd.DataFrame, n
             _show_error_message(ax, "Sin rango de fechas válido para graficar")
             return
 
-        date_range = pd.date_range(start.normalize(), end.normalize(), freq="D")
-        if len(date_range) == 0:
-            _show_error_message(ax, "Sin días en el rango para graficar")
-            return
+        start = start.normalize()
+        end = end.normalize()
+        images = images[images["date"].between(start, end)]
+        deployment_frame = deployment_frame.loc[
+            deployment_frame["start_date"].le(end)
+            & deployment_frame["end_date"].ge(start)
+        ].copy()
+        deployment_frame["visible_start"] = deployment_frame["start_date"].clip(lower=start)
+        deployment_frame["visible_end"] = deployment_frame["end_date"].clip(upper=end)
+        deployment_frame = deployment_frame.sort_values(
+            ["sampling_station", "visible_start", "visible_end", "deployment_id"]
+        ).reset_index(drop=True)
+        deployment_frame["_deployment_row"] = np.arange(len(deployment_frame))
 
-        # Filtrar imágenes al rango seleccionado
-        images = images[(images["date"] >= date_range[0]) & (images["date"] <= date_range[-1])]
+        station_order = (
+            deployment_frame.groupby("sampling_station", observed=True)["visible_start"]
+            .min()
+            .sort_values()
+            .index.astype(str)
+            .tolist()
+        )
 
-        deployment_ids = sorted(deployments["deployment_id"].dropna().astype(str).unique())
-        if len(deployment_ids) == 0:
-            _show_error_message(ax, "Sin deployments válidos")
-            return
+        station_positions = {station: index for index, station in enumerate(station_order)}
+        lane_by_row: dict[int, int] = {}
+        lane_count_by_station: dict[str, int] = {}
+        for station, group in deployment_frame.groupby("sampling_station", sort=False):
+            lane_ends: list[pd.Timestamp] = []
+            for row_index, row in group.sort_values("visible_start").iterrows():
+                lane = next(
+                    (
+                        index
+                        for index, lane_end in enumerate(lane_ends)
+                        if row["visible_start"] > lane_end
+                    ),
+                    len(lane_ends),
+                )
+                if lane == len(lane_ends):
+                    lane_ends.append(row["visible_end"])
+                else:
+                    lane_ends[lane] = max(lane_ends[lane], row["visible_end"])
+                lane_by_row[row_index] = lane
+            lane_count_by_station[str(station)] = max(1, len(lane_ends))
 
-        mat = np.zeros((len(deployment_ids), len(date_range)), dtype=int)
-        idx_dep = {d: i for i, d in enumerate(deployment_ids)}
-        idx_day = {d: i for i, d in enumerate(date_range)}
+        y_values: list[float] = []
+        heights: list[float] = []
+        for row_index, row in deployment_frame.iterrows():
+            station = str(row["sampling_station"])
+            lane_count = lane_count_by_station[station]
+            offsets = np.linspace(-0.27, 0.27, lane_count) if lane_count > 1 else [0.0]
+            y_values.append(
+                station_positions[station] + float(offsets[lane_by_row[row_index]])
+            )
+            heights.append(min(0.58, 0.68 / lane_count))
+        deployment_frame["_y"] = y_values
+        deployment_frame["_height"] = heights
 
-        for _, row in images.iterrows():
-            d = row.get("deployment_id")
-            dt = row.get("date")
-            if pd.isna(d) or pd.isna(dt):
+        station_colors = _stable_color_map(deployment_frame["sampling_station"])
+        deployment_frame["_color"] = deployment_frame["sampling_station"].map(
+            station_colors
+        )
+        starts = mdates.date2num(deployment_frame["visible_start"].dt.to_pydatetime())
+        ends = mdates.date2num(deployment_frame["visible_end"].dt.to_pydatetime())
+        widths = np.maximum(ends - starts + 1, 0.18)
+
+        for position in range(len(station_order)):
+            if position % 2 == 0:
+                ax.axhspan(position - 0.48, position + 0.48, color="#EEF5F7", zorder=0)
+        ax.barh(
+            deployment_frame["_y"],
+            widths,
+            left=starts,
+            height=deployment_frame["_height"],
+            color=deployment_frame["_color"],
+            edgecolor=deployment_frame["_color"],
+            linewidth=1.0,
+            alpha=0.27,
+            zorder=1,
+        )
+
+        # Relacionar cada detección con la estación activa en su fecha.
+        images["_image_order"] = np.arange(len(images))
+        merge_keys = ["deployment_id"]
+        if "project_id" in images.columns and "project_id" in deployment_frame.columns:
+            merge_keys.insert(0, "project_id")
+        link_columns = [
+            *merge_keys,
+            "_deployment_row",
+            "sampling_station",
+            "start_date",
+            "end_date",
+        ]
+        linked = images.merge(
+            deployment_frame[link_columns],
+            on=merge_keys,
+            how="inner",
+        )
+        linked = linked.loc[
+            linked["date"].between(linked["start_date"], linked["end_date"])
+        ].drop_duplicates(["_image_order", "_deployment_row"])
+
+        detection_days = 0
+        row_lookup = deployment_frame.set_index("_deployment_row")
+        for deployment_row, group in linked.groupby("_deployment_row", sort=False):
+            days = pd.DatetimeIndex(
+                pd.to_datetime(group["date"].dropna().unique())
+            ).normalize().sort_values()
+            if len(days) == 0:
                 continue
-            i = idx_dep.get(str(d))
-            j = idx_day.get(pd.to_datetime(dt).normalize())
-            if i is not None and j is not None:
-                mat[i, j] = 1
+            detection_days += len(days)
+            numeric_days = mdates.date2num(days.to_pydatetime())
+            split_points = np.where(np.diff(numeric_days) > 1)[0] + 1
+            sequences = np.split(numeric_days, split_points)
+            segments = [
+                (float(sequence[0]), float(sequence[-1] - sequence[0] + 1))
+                for sequence in sequences
+            ]
+            operation = row_lookup.loc[int(deployment_row)]
+            ax.broken_barh(
+                segments,
+                (
+                    float(operation["_y"] - operation["_height"] / 2),
+                    float(operation["_height"]),
+                ),
+                facecolors=operation["_color"],
+                edgecolors="white",
+                linewidth=0.45,
+                alpha=0.98,
+                zorder=3,
+            )
 
-        im = ax.imshow(mat, aspect="auto", interpolation="nearest", vmin=0, vmax=1)
-
-        # Aplicar cursiva al nombre de la especie en el título
-        titulo = f"Presencia/Ausencia por día — ${name}$"
+        titulo = f"{VISUALIZATIONS['presence'][0]} - {name}"
         if class_filter not in ("", "Todos"):
-            titulo += f" — {class_filter}"
-        _prettify(ax, titulo, "Fecha", "Deployment")
+            titulo += f" - {class_filter}"
+        _prettify(ax, titulo, "Fecha", "Estación de muestreo")
+        # El título de esta gráfica incluye el nombre de la especie y puede ser largo; por eso
+        # el resumen va en la columna derecha, al pie (la leyenda queda arriba), y no junto
+        # al título. Así no se superponen aunque la gráfica sea baja (pantallas al 150 %).
+        ax.text(
+            1.01,
+            0.0,
+            f"{format_number(deployment_frame['deployment_id'].nunique())} eventos de muestreo\n"
+            f"{format_number(detection_days)} días con presencia",
+            transform=ax.transAxes,
+            ha="left",
+            va="bottom",
+            fontsize=8,
+            color=MUTED,
+        )
 
-        ax.set_yticks(np.arange(len(deployment_ids)))
-        ax.set_yticklabels(deployment_ids)
+        ax.set_yticks(range(len(station_order)), labels=station_order, fontsize=7.5)
+        _format_date_axis(ax)
+        ax.invert_yaxis()
+        ax.grid(False, axis="y")
+        ax.grid(True, axis="x", color=GRID, linewidth=0.8, alpha=0.9)
+        ax.margins(x=0.02, y=0.04)
 
-        n = len(date_range)
-        ticks = np.linspace(0, n - 1, min(8, n), dtype=int)
-        ax.set_xticks(ticks)
-        ax.set_xticklabels([date_range[i].strftime('%Y-%m-%d') for i in ticks], rotation=0)
-        ax.margins(x=0.01, y=0.02)
-
-        # Usar la figura correcta para el colorbar
-        cbar = ax.figure.colorbar(im, ax=ax, fraction=0.46 / 10, pad=0.04)
-        cbar.set_label("Presencia")
+        # La leyenda va a la derecha, fuera del área de datos, para no tapar barras.
+        legend = ax.legend(
+            handles=[
+                Patch(facecolor=PRIMARY, edgecolor=PRIMARY, alpha=0.27,
+                      label="Color claro:\nevento de muestreo\nactivo"),
+                Patch(facecolor=PRIMARY, edgecolor="white", alpha=0.98,
+                      label="Color oscuro:\ndetección de la\nespecie"),
+            ],
+            loc="upper left",
+            bbox_to_anchor=(1.01, 1.0),
+            borderaxespad=0.0,
+            frameon=True,
+            fontsize=8,
+        )
+        legend.get_frame().set_facecolor("white")
+        legend.get_frame().set_edgecolor("#C8D5DA")
         
     except Exception as e:
         _show_error_message(ax, f"Error al generar matriz de presencia/ausencia: {str(e)}")
+
+
+def _plot_species_percentage_mpl(
+    data: pd.DataFrame,
+    ax,
+    *,
+    value_column: str,
+    title: str,
+    axis_label: str,
+    color: str,
+    palette: list[str] | None = None,
+    light_high_values: bool = False,
+    show_station_counts: bool = False,
+):
+    """Representa una métrica porcentual como ranking o matriz entre eventos."""
+    if data.empty or value_column not in data.columns:
+        _show_error_message(ax, "No hay valores disponibles para esta métrica")
+        return
+
+    frame = data.copy()
+    count_note = ""
+    frame["count_label"] = ""
+    if show_station_counts and {"detected_stations", "eligible_stations"}.issubset(frame.columns):
+        frame["count_label"] = frame.apply(
+            lambda row: f"{int(row['detected_stations'])} de {int(row['eligible_stations'])}"
+            if row["eligible_stations"] > 0 else "",
+            axis=1,
+        )
+        count_note = (
+            "\n(n de N): estaciones de muestreo activas en las que se detectó la especie."
+        )
+    events = list(dict.fromkeys(frame["sampling_event"].astype(str)))
+    if len(events) == 1:
+        frame = frame.sort_values(
+            [value_column, "ranking"], ascending=[True, False], na_position="first"
+        )
+        values = frame[value_column].astype(float)
+        positions = np.arange(len(frame))
+        valid = values.notna()
+
+        ax.hlines(positions, 0, 100, color=GRID, linewidth=0.8, zorder=0)
+        ax.hlines(
+            positions[valid], 0, values.loc[valid],
+            color="#C9E5ED", linewidth=5.5, capstyle="round", zorder=2,
+        )
+        ax.hlines(
+            positions[valid], 0, values.loc[valid],
+            color=color, linewidth=2.8, capstyle="round", zorder=3,
+        )
+        ax.scatter(
+            values.loc[valid], positions[valid], s=52, color=color,
+            edgecolor="white", linewidth=0.9, zorder=4,
+        )
+        for position, value in zip(positions, values):
+            if pd.isna(value):
+                label = "N/D" if show_station_counts else "Sin detecciones"
+            else:
+                count = frame["count_label"].iloc[position]
+                label = (
+                    f"({count}) · {format_percent(value, 1)}" if count
+                    else format_percent(value, 1)
+                )
+            x = 1 if pd.isna(value) else min(float(value) + 1.5, 103)
+            ax.text(x, position, label, va="center", fontsize=7.7, color=TEXT)
+
+        mean_value = float(values.mean()) if valid.any() else np.nan
+        if pd.notna(mean_value):
+            ax.axvline(mean_value, color="#7A8FA6", linewidth=1, linestyle="--")
+        ax.set_yticks(positions)
+        ax.set_yticklabels(frame["scientific_name"], fontsize=8, fontstyle="italic")
+        ax.set_xlim(0, 130 if count_note else 110)
+        ax.set_xticks([0, 25, 50, 75, 100])
+        ax.set_xticklabels(["0 %", "25 %", "50 %", "75 %", "100 %"])
+        _prettify(ax, title, axis_label + count_note, "")
+        ax.grid(False, axis="y")
+        ax.grid(True, axis="x", color=GRID, linewidth=0.8)
+        mean_text = f" • Promedio {format_percent(mean_value, 1)}" if pd.notna(mean_value) else ""
+        _add_context_note(
+            ax,
+            f"Temporada: {events[0]}{mean_text}",
+        )
+        return
+
+    species_order = (
+        frame.groupby("scientific_name", observed=True)[value_column]
+        .mean()
+        .sort_values(ascending=False, na_position="last")
+        .index.tolist()
+    )
+    matrix = (
+        frame.pivot(index="scientific_name", columns="sampling_event", values=value_column)
+        .reindex(index=species_order, columns=events)
+    )
+    values = matrix.to_numpy(dtype=float)
+    counts = None
+    if count_note:
+        counts = frame.pivot(
+            index="scientific_name", columns="sampling_event", values="count_label"
+        ).reindex_like(matrix).fillna("").to_numpy()
+    masked = np.ma.masked_invalid(values)
+    cmap = LinearSegmentedColormap.from_list(
+        "camtrapflow_percentage",
+        palette
+        or ["#F4FBFD", "#B8E3F0", "#55B7D6", "#127C9E", "#084C61"],
+    )
+    cmap.set_bad("#E3E8EA")
+    image = ax.imshow(masked, aspect="auto", interpolation="nearest", vmin=0, vmax=100, cmap=cmap)
+    for row in range(values.shape[0]):
+        for column in range(values.shape[1]):
+            value = values[row, column]
+            label = "N/D" if not np.isfinite(value) else format_percent(value)
+            if np.isfinite(value) and counts is not None and counts[row, column]:
+                label = f"({counts[row, column]}) · {format_percent(value)}"
+            use_white = (
+                np.isfinite(value)
+                and ((light_high_values and value <= 45) or (not light_high_values and value >= 58))
+            )
+            text_color = "white" if use_white else TEXT
+            ax.text(column, row, label, ha="center", va="center", fontsize=7.5,
+                    color=text_color, fontweight="bold", linespacing=1.05)
+    ax.set_xticks(np.arange(len(events)))
+    ax.set_xticklabels(events, fontsize=8, rotation=20, ha="right")
+    ax.set_yticks(np.arange(len(species_order)))
+    ax.set_yticklabels(species_order, fontsize=8, fontstyle="italic")
+    # Se explica N/D solo cuando aparece en la matriz, para no añadir texto innecesario.
+    missing_note = (
+        "\nN/D: sin datos de la especie en esa temporada."
+        if not np.isfinite(values).all() else ""
+    )
+    _prettify(ax, title, "Temporada" + count_note + missing_note, "")
+    ax.grid(False)
+    _add_context_note(
+        ax,
+        f"{len(events)} temporadas",
+    )
+    colorbar = ax.figure.colorbar(image, ax=ax, fraction=0.035, pad=0.03)
+    colorbar.set_ticks([0, 25, 50, 75, 100])
+    colorbar.set_ticklabels(["0 %", "25 %", "50 %", "75 %", "100 %"])
+    colorbar.ax.tick_params(labelsize=8, colors=MUTED)
+    colorbar.outline.set_edgecolor("#C8D5DA")
+
+
+def plot_occupancy_mpl(data: pd.DataFrame, ax):
+    """Grafica ocupación descriptiva por especie y evento."""
+    _plot_species_percentage_mpl(
+        data,
+        ax,
+        value_column="occupancy_percent",
+        title=VISUALIZATIONS["occupancy"][0],
+        axis_label="Ocupación (% de estaciones de muestreo)",
+        color=PRIMARY,
+        palette=["#F4FBFD", "#B8E3F0", "#55B7D6", "#127C9E", "#084C61"],
+        show_station_counts=True,
+    )
+
+
+def plot_diurnality_mpl(data: pd.DataFrame, ax):
+    """Grafica la media diaria de registros independientes diurnos por especie."""
+    _plot_species_percentage_mpl(
+        data,
+        ax,
+        value_column="diurnality_percent",
+        title=VISUALIZATIONS["diurnality"][0],
+        axis_label="Diurnalidad (porcentaje diurno promedio por día)",
+        color="#F2C14E",
+        palette=["#143D59", "#1D70A2", "#4EB3D3", "#A8E6CF", "#FFF4A3"],
+        light_high_values=True,
+    )
+
+
+def plot_relative_abundance_mpl(data: pd.DataFrame, ax):
+    """Representa el RAI como ranking o tabla comparativa entre eventos."""
+    if data.empty or "rai" not in data.columns:
+        _show_error_message(ax, "No hay valores disponibles para calcular el RAI")
+        return
+
+    frame = data.copy()
+    title = VISUALIZATIONS["relative_abundance"][0]
+    formula_note = "RAI = (registros de la especie ÷ trampas/noche) × 100."
+    frame["rai_label"] = [
+        "N/D" if pd.isna(value)
+        else f"({format_number(records)} / {format_number(effort)}) · {format_number(value, 2)}"
+        for value, records, effort in zip(
+            frame["rai"], frame["independent_records"], frame["sampling_effort_camera_nights"]
+        )
+    ]
+    events = list(dict.fromkeys(frame["sampling_event"].astype(str)))
+    if len(events) == 1:
+        frame = frame.sort_values(["rai", "ranking"], ascending=[True, False])
+        values = frame["rai"].astype(float)
+        positions = np.arange(len(frame))
+        valid = values.notna()
+        ax.hlines(positions, 0, values.fillna(0), color="#B9DDE7", linewidth=5.5,
+                  capstyle="round", zorder=2)
+        ax.hlines(positions, 0, values.fillna(0), color=PRIMARY, linewidth=2.8,
+                  capstyle="round", zorder=3)
+        ax.scatter(values.loc[valid], positions[valid], s=52, color=PRIMARY,
+                   edgecolor="white", linewidth=0.9, zorder=4)
+        for position, value, label in zip(positions, values, frame["rai_label"]):
+            x = 0 if pd.isna(value) else float(value)
+            ax.annotate(label, (x, position), xytext=(6, 0), textcoords="offset points",
+                        va="center", fontsize=7.7, color=TEXT)
+        ax.set_yticks(positions)
+        ax.set_yticklabels(frame["scientific_name"], fontsize=8, fontstyle="italic")
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=7, min_n_ticks=4))
+        # Marcas del eje con coma decimal (convención es-CO), por ejemplo 0,3 y 1,5.
+        ax.xaxis.set_major_formatter(
+            FuncFormatter(lambda value, _position: f"{value:g}".replace(".", ","))
+        )
+        _prettify(
+            ax,
+            title,
+            f"{title}\n{formula_note}",
+            "",
+        )
+        maximum = float(values.max()) if valid.any() else 0.0
+        ax.set_xlim(0, maximum * 1.35 if maximum > 0 else 1)
+        ax.grid(False, axis="y")
+        ax.grid(True, axis="x", color=GRID, linewidth=0.8)
+        effort = int(frame["sampling_effort_camera_nights"].max())
+        season_label = events[0] if events[0] == "Todo el periodo" else f"Temporada: {events[0]}"
+        _add_context_note(
+            ax,
+            f"{season_label} • Esfuerzo {format_number(effort)} trampas/noche",
+        )
+        return
+
+    species_order = (
+        frame.groupby("scientific_name", observed=True)["rai"]
+        .mean()
+        .sort_values(ascending=False, na_position="last")
+        .index.tolist()
+    )
+    matrix = (
+        frame.pivot(index="scientific_name", columns="sampling_event", values="rai_label")
+        .reindex(index=species_order, columns=events)
+    )
+    ax.axis("off")
+    ax.set_title(title, fontsize=12.5, fontweight="bold", color=TEXT, loc="left")
+    table = ax.table(
+        cellText=matrix.fillna("N/D").to_numpy().tolist(),
+        rowLabels=matrix.index.tolist(),
+        colLabels=events,
+        cellLoc="center",
+        rowLoc="left",
+        colColours=["#E7F2F5"] * len(events),
+        bbox=[0.0, 0.08, 1.0, 0.80],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(8)
+    table.scale(1, 1.35)
+    for (row, column), cell in table.get_celld().items():
+        cell.set_edgecolor("#C8D5DA")
+        if row == 0:
+            cell.set_text_props(fontweight="bold", color=TEXT)
+        elif column == -1:
+            cell.set_text_props(fontstyle="italic", color=TEXT)
+        else:
+            cell.set_facecolor("#FFFFFF" if row % 2 else "#F7FAFB")
+    ax.text(
+        0.5, 0.01, formula_note,
+        transform=ax.transAxes, ha="center", va="bottom", fontsize=8, color=MUTED,
+    )
+    ax.text(
+        0.99,
+        0.92,
+        f"{len(events)} temporadas",
+        transform=ax.transAxes,
+        ha="right",
+        va="center",
+        fontsize=8,
+        color=MUTED,
+    )
+
+
+def plot_activity_pattern_mpl(data: pd.DataFrame, ax, *, interval_minutes: int = 30):
+    """Grafica conteos horarios independientes y una interpolación visual periódica."""
+    if data.empty:
+        _show_error_message(ax, "No hay registros para el periodo seleccionado")
+        return
+
+    rankings = (
+        data[["scientific_name", "ranking", "species_total"]]
+        .drop_duplicates()
+        .sort_values("ranking")
+    )
+    x_smooth = np.linspace(0, 24, 289)
+    for series_index, item in enumerate(rankings.itertuples(index=False)):
+        species_data = (
+            data.loc[data["scientific_name"].eq(item.scientific_name)]
+            .set_index("hour")["independent_records"]
+            .reindex(range(24), fill_value=0)
+        )
+        counts = species_data.to_numpy(dtype=float)
+        x_extended = np.arange(-1, 25)
+        y_extended = np.concatenate(([counts[-1]], counts, [counts[0]]))
+        smooth = np.clip(PchipInterpolator(x_extended, y_extended)(x_smooth), 0, None)
+        color = SERIES_COLORS[series_index % len(SERIES_COLORS)]
+        ax.plot(x_smooth, smooth, color=color, linewidth=2, label=item.scientific_name)
+        ax.fill_between(x_smooth, smooth, color=color, alpha=0.08)
+        ax.plot(
+            np.arange(24), counts, "o", color=color, markersize=3.4,
+            markeredgecolor="white", markeredgewidth=0.5,
+        )
+
+    ax.axvspan(0, 6, color="#1F3A5F", alpha=0.07, zorder=0)
+    ax.axvspan(18, 24, color="#1F3A5F", alpha=0.07, zorder=0)
+    _prettify(
+        ax,
+        VISUALIZATIONS["activity_pattern"][0],
+        "Hora del día",
+        "Registros independientes" if interval_minutes else "Registros",
+    )
+    ax.set_xlim(0, 24)
+    ax.set_xticks(range(0, 25, 3))
+    ax.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=7))
+    ax.grid(False, axis="y")
+    ax.grid(True, axis="x", color=GRID, linewidth=0.8)
+    legend = _style_legend(
+        ax,
+        location="upper center",
+        columns=min(5, max(1, len(rankings))),
+    )
+    if legend is not None:
+        legend.set_bbox_to_anchor((0.5, -0.17))
+        for label in legend.get_texts():
+            label.set_fontstyle("italic")
 

@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "CamTrapFlow (CTF): an open, reproducible desktop workflow to mobilize camera-trap biodiversity data from Wildlife Insights to GBIF"
+title: "CamTrapFlow (CTF) Herramienta de trabajo de escritorio, abierto y reproducible, para procesar y analizar datos de biodiversidad obtenidos por fototrampeo"
 message: "If you use this software, please cite it as below."
 type: software
 authors:
@@ -8,11 +8,9 @@ authors:
     orcid: "https://orcid.org/0000-0002-7864-0775"
     affiliation: "Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS), Colombia"
   - given-names: Angélica
-    family-names: Díaz-Pulido
+    family-names: Diaz-Pulido
     orcid: "https://orcid.org/0000-0003-4166-4084"
     affiliation: "Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS), Colombia"
-repository-code: "https://github.com/PEM-Humboldt/cam-trap-flow"
-url: "https://github.com/PEM-Humboldt/cam-trap-flow"
 abstract: >-
   CamTrapFlow is an open, reproducible, offline desktop workflow that takes
   camera-trap data from raw video to a validated, GBIF-ready Camtrap Data
@@ -28,6 +26,5 @@ keywords:
   - SiB Colombia
   - data standardization
   - reproducibility
-license: MIT
-version: 1.0.0
-date-released: "2026-06-24"
+license: GPL-3.0-or-later
+version: 1.1.0
