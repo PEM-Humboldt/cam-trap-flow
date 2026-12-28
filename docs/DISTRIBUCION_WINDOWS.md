@@ -54,6 +54,10 @@ Cada publicación acompaña el ejecutable con la documentación de licencias de 
 
 Obtenga PyQt5 5.15.11 de su distribución fuente y Qt 5.15.2 del archivo oficial. Contraste las revisiones, parches y opciones de compilación con el proveedor del runtime de Windows. Para reconstruir con cambios de Qt, instale las bibliotecas y complementos ABI compatibles en un entorno de construcción de pruebas y ejecute las especificaciones de PyInstaller del repositorio. Compruebe que los ejecutables incorporan esas bibliotecas y arrancan. [Fuentes de PyQt5 5.15.11](https://pypi.org/project/PyQt5/5.15.11/#files) · [Archivo de Qt 5.15.2](https://download.qt.io/archive/qt/5.15/5.15.2/single/) · [Obligaciones LGPL de Qt](https://www.qt.io/licensing/open-source-lgpl-obligations).
 
+La guía de usuario se publica bajo la licencia Creative Commons Atribución 4.0 Internacional (CC BY 4.0), salvo el nombre y el logotipo del Instituto. Ni la GPL ni la licencia de la guía conceden derechos sobre el nombre o el logotipo del Instituto como marca.
+
+La carpeta de entrega incluye una copia de `qt-everywhere-src-5.15.2.tar.xz` y el inventario `requirements-release-win64.txt` del entorno utilizado. Instale las dependencias de ese inventario para reconstruir la versión de Windows. Para probar una compilación modificada de Qt, sustituya las DLL y complementos del entorno de construcción en `Lib/site-packages/PyQt5/Qt5` antes de generar los tres módulos. Actualice el manifiesto y vuelva a generar el launcher para que incorpore los módulos reconstruidos.
+
 La sección 6(d) de la GPL v3 describe el acceso al código fuente cuando el ejecutable se ofrece por descarga. Mantenga las fuentes correspondientes disponibles de forma equivalente, junto al ejecutable y sin costo adicional, durante toda su distribución. [Texto de la GPL v3](https://www.gnu.org/licenses/gpl-3.0.html) · [Preguntas frecuentes de la FSF](https://www.gnu.org/licenses/gpl-faq.html#SourceAndBinaryOnDifferentSites).
 
 ### FFmpeg para la distribución

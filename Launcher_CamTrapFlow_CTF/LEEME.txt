@@ -28,3 +28,10 @@ manual, el SHA-256, CamTrapFlow-1.1.0-Fuentes.zip y Fuentes-de-terceros.
 El ZIP contiene el código correspondiente al ejecutable y las instrucciones
 de compilación.
 
+La guía de usuario se distribuye bajo la licencia Creative Commons Atribución
+4.0 Internacional (CC BY 4.0), salvo el nombre y el logotipo del Instituto.
+
+El nombre y el logotipo del Instituto identifican al titular. La licencia del
+software no concede derechos de marca ni implica el aval del Instituto a
+versiones redistribuidas.
+

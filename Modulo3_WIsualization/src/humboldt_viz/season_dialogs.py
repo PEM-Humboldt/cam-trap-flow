@@ -1,3 +1,6 @@
+# Copyright (c) 2025-2026 Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Edición y selección de temporadas de análisis."""
 
 from PyQt5.QtCore import QDate, Qt

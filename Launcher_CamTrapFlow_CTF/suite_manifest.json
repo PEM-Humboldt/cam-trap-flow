@@ -21,8 +21,8 @@
       "version": "1.1.0",
       "source": "Modulo1_Img2WI/dist/Img2WI.exe",
       "target": "Img2WI.exe",
-      "bytes": 51155116,
-      "sha256": "BD18CADAD60916D22F371CC5858EAC4DB3160F51511CBEF2B3E91146CF9110DD"
+      "bytes": 51125835,
+      "sha256": "BAC40B82E7078E08A1970EB78EA94F55DB802828BE6688A29FE27B8664D9023E"
     },
     {
       "id": "wi2camtrapdp",
@@ -31,8 +31,8 @@
       "version": "1.1.0",
       "source": "Modulo2_WI2CamtrapDP/dist/WI2CamtrapDP.exe",
       "target": "WI2CamtrapDP.exe",
-      "bytes": 73072666,
-      "sha256": "2134F5E84EA8B059AAB5A725999EA33C4DF68838B9CB987039FBD3BC7644619D"
+      "bytes": 73071662,
+      "sha256": "DB9E370A1A507CE4508B8716AFA044B08F9018DF4142F9C33AB7161FB2BB5A3A"
     },
     {
       "id": "wisualization",
@@ -41,8 +41,8 @@
       "version": "1.1.0",
       "source": "Modulo3_WIsualization/dist/WIsualization.exe",
       "target": "WIsualization.exe",
-      "bytes": 107201840,
-      "sha256": "F080B16C0C1C10A8C2F2F3E1E191E942F740E6482AE11E83648F2B6DFE8130AF"
+      "bytes": 107201110,
+      "sha256": "DD634E563F5CF50C669197FE421787CF3799C1FE13249E0C7323982E70BA5ABB"
     }
   ],
   "legal_files": [
@@ -85,6 +85,62 @@
     {
       "source": "Modulo3_WIsualization/THIRD_PARTY_NOTICES.txt",
       "target": "WIsualization_THIRD_PARTY_NOTICES.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/Python-3.13.11-LICENSE.txt",
+      "target": "Python-3.13.11-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/Tcl-8.6.15-LICENSE.txt",
+      "target": "Tcl-8.6.15-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/Tk-8.6.15-LICENSE.txt",
+      "target": "Tk-8.6.15-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/OpenSSL-3.5.5-LICENSE.txt",
+      "target": "OpenSSL-3.5.5-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/setuptools-84.2.1-LICENSE.txt",
+      "target": "setuptools-84.2.1-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/bzip2-1.0.8-LICENSE.txt",
+      "target": "bzip2-1.0.8-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/xz-5.6.4-LICENSE.txt",
+      "target": "xz-5.6.4-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/zlib-1.3.1-LICENSE.txt",
+      "target": "zlib-1.3.1-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/libffi-3.4.4-LICENSE.txt",
+      "target": "libffi-3.4.4-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/mpdecimal-4.0.0-LICENSE.txt",
+      "target": "mpdecimal-4.0.0-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/expat-2.7.3-LICENSE.txt",
+      "target": "expat-2.7.3-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/SQLite-3.51.0-LICENSE.md",
+      "target": "SQLite-3.51.0-LICENSE.md"
+    },
+    {
+      "source": "docs/licencias-terceros/Microsoft-Visual-C++-Runtime-14.44-LICENSE.txt",
+      "target": "Microsoft-Visual-C++-Runtime-14.44-LICENSE.txt"
+    },
+    {
+      "source": "docs/licencias-terceros/Microsoft-UCRT-10.0.22621-LICENSE.txt",
+      "target": "Microsoft-UCRT-10.0.22621-LICENSE.txt"
     }
   ]
 }

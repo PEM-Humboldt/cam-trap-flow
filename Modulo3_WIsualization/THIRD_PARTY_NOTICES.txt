@@ -20,7 +20,7 @@ Direct runtime dependencies used for the validated Windows build:
   Project: https://matplotlib.org/
 - scipy 1.18.1 — BSD-3-Clause.
   Project: https://scipy.org/
-- python-dateutil 2.9.0.post0 — Apache-2.0 / BSD.
+- python-dateutil 4.0.0 — Apache-2.0 / BSD.
 - Pillow 12.3.0 — HPND. It is installed transitively by matplotlib and can be
   bundled for image support.
 

@@ -1,3 +1,6 @@
+# Copyright (c) 2025-2026 Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Registra los tamaños y los SHA-256 de los módulos listos para empaquetar."""
 
 import json

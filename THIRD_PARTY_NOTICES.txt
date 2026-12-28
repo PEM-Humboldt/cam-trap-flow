@@ -14,11 +14,11 @@ FFmpeg
 - Project: https://ffmpeg.org
 - FFmpeg binaries are not stored in the public CamTrapFlow repository.
   Developers obtain them locally according to Modulo1_Img2WI/README.md.
-- The CamTrapFlow 1.1.0 release candidate includes the project's Windows x64
-  build of FFmpeg 8.1.4, configured with --enable-gpl and --enable-version3.
+- CamTrapFlow 1.1.0 includes the project's Windows x64 build of FFmpeg 8.1.4, configured with --enable-gpl and --enable-version3.
   This binary is licensed under GNU GPL v3 or later.
-- See docs/DISTRIBUCION_WINDOWS.md for the build recipe and the corresponding
-  source, configuration and notices to provide with the public release.
+- The corresponding source, signature, build script and build information are
+  provided in Licencias_y_fuentes/Fuentes-de-terceros/FFmpeg-8.1.4 of the
+  download. See docs/DISTRIBUCION_WINDOWS.md for the build recipe.
 
 -------------------------------------------------------------------------------
 PyQt5 (Qt for Python bindings)
@@ -28,9 +28,23 @@ PyQt5 (Qt for Python bindings)
 - License: GPL v3 OR commercial license from Riverbank Computing. Qt itself is
   LGPL v3 / commercial.
 - Note: PyQt5 is not available under LGPL. The current build uses PyQt5 5.15.11
-  from its GPL distribution. A public executable release must therefore use
-  GPLv3-compatible terms or be rebuilt under an appropriate Riverbank commercial
-  license. PyQt and Qt retain their respective license terms.
+  from its GPL distribution; CamTrapFlow.exe is therefore distributed under
+  GNU GPL v3. PyQt and Qt retain their respective license terms. The PyQt5
+  source distribution is provided in Fuentes-de-terceros/PyQt5-5.15.11.
+
+-------------------------------------------------------------------------------
+Qt 5.15.2
+-------------------------------------------------------------------------------
+- Used by: Modules 1, 2 and 3, through the runtime libraries and plugins
+  installed by the PyQt5-Qt5 5.15.2 package.
+- License: GNU LGPL v3 for the Qt libraries used. The Qt runtime also ships
+  third-party components (for example ANGLE: libEGL.dll and libGLESv2.dll;
+  Mesa llvmpipe: opengl32sw.dll; and Microsoft d3dcompiler_47.dll) whose notices
+  are part of the Qt distribution.
+- The complete corresponding source, qt-everywhere-src-5.15.2.tar.xz, is
+  provided in Fuentes-de-terceros/Qt-5.15.2 of the download. The Qt libraries
+  can be replaced with a modified, ABI-compatible build by rebuilding the
+  modules from the CamTrapFlow source (see docs/DISTRIBUCION_WINDOWS.md).
 
 -------------------------------------------------------------------------------
 Frictionless (frictionless-py)
@@ -50,9 +64,8 @@ piexif
 -------------------------------------------------------------------------------
 Pillow
 -------------------------------------------------------------------------------
-- Used by: Module 1 (Img2WI) build tooling only — PyInstaller uses it to
-  convert the PNG application icon to .ico during the Windows executable
-  build. Not used at application runtime.
+- Used by: Module 3 (WIsualization) at runtime through matplotlib, and by the
+  Module 1 (Img2WI) build to convert the PNG application icon to .ico.
 - Project: https://python-pillow.org
 - License: HPND.
 
@@ -71,10 +84,28 @@ matplotlib / scipy
   scipy (BSD-3-Clause).
 
 -------------------------------------------------------------------------------
-requests / tatsu
+requests
 -------------------------------------------------------------------------------
-- Used by: Module 2 (WI2CamtrapDP) for networking/parsing.
-- Licenses: requests (Apache-2.0), tatsu (BSD-2-Clause).
+- Used by: Module 2 (WI2CamtrapDP) for HTTP requests.
+- License: Apache-2.0.
+
+-------------------------------------------------------------------------------
+Python runtime / Tcl/Tk / OpenSSL / setuptools / native libraries
+-------------------------------------------------------------------------------
+- Python 3.13.11: Python Software Foundation License and bundled notices.
+- Tcl and Tk 8.6.15: their respective redistribution terms. The launcher uses Tk.
+- OpenSSL 3.5.5: Apache-2.0.
+- setuptools 84.2.1: MIT. Included in the WI2CamtrapDP executable.
+- Native libraries of the Python runtime: bzip2 1.0.8 (bzip2 license),
+  xz/liblzma 5.6.4 (0BSD / public domain), zlib 1.3.1 (zlib license),
+  libffi 3.4.4 (MIT), mpdecimal 4.0.0 (BSD-2-Clause), expat 2.7.3 (MIT) and
+  SQLite 3.51.0 (public domain).
+- Microsoft Visual C++ 2015-2022 Runtime 14.44 and Universal C Runtime:
+  redistributable under Microsoft's license terms.
+- OpenBLAS: BSD-3-Clause, bundled inside the numpy and scipy packages (see
+  their license files in Licencias-de-terceros/dependencias-python).
+- The full license texts are included with the executable and in the
+  Licencias-de-terceros directory of the download.
 
 -------------------------------------------------------------------------------
 PyInstaller

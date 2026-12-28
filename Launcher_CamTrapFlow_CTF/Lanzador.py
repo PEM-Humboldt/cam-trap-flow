@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2025-2026 Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Launcher unificado de la suite de escritorio CamTrapFlow."""
 
 import tkinter as tk

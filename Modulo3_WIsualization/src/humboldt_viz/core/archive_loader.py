@@ -1,3 +1,6 @@
+# Copyright (c) 2025-2026 Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Carga validada de exportaciones de proyecto e iniciativa de Wildlife Insights."""
 
 from __future__ import annotations

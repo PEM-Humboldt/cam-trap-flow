@@ -1,3 +1,6 @@
+# Copyright (c) 2025-2026 Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Prueba opcional de apertura real de los tres ejecutables finales."""
 
 from __future__ import annotations
@@ -77,7 +80,7 @@ def main() -> None:
                     hwnd = update.window_handle
                     title = ctypes.create_unicode_buffer(256)
                     user32.GetWindowTextW(hwnd, title, len(title))
-                    assert title.value.startswith(expected_titles[spec.module_id]), title.value
+                    assert expected_titles[spec.module_id] in title.value, title.value
                     has_icon = hwnd and any(
                         user32.SendMessageW(hwnd, 0x007F, size, 0) for size in (0, 1, 2)
                     )

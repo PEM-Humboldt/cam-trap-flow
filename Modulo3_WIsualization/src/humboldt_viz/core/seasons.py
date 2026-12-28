@@ -1,3 +1,6 @@
+# Copyright (c) 2025-2026 Instituto de Investigación de Recursos Biológicos Alexander von Humboldt (Red OTUS).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Temporadas de análisis en memoria para los proyectos de Wildlife Insights."""
 
 from collections.abc import Iterable

@@ -24,6 +24,6 @@ Direct Python dependencies (see requirements.txt):
 - frictionless 5.19.1 — MIT.
 
 The executable can also contain transitive dependencies installed by these
-packages, including python-dateutil, requests and TatSu. Their notices remain
-available in the distributions installed from PyPI. PyInstaller 6.22.3 is used
+packages, including python-dateutil 4.0.0, requests 2.34.2 and setuptools 84.2.1.
+See the suite notices and the accompanying license texts. PyInstaller 6.22.3 is used
 only as a build tool and is declared separately in requirements-build.txt.
